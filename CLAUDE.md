@@ -76,8 +76,10 @@ SLeep — учебный проект для выпускной квалифик
   чтении.
 - **Обработка данных** — кластеризация событий и план исправлений не начаты.
 - **Расследование инцидентов** — специфицировано, не реализовано.
-- **Веб-интерфейс** не обращается к API: данные захардкожены в
-  `apps/web/app/page.tsx`.
+- **Веб-интерфейс** (шаг 5) берёт все данные из API: список устройств,
+  вкладка `CVE` с поиском, фильтрами и страницами, карточка находки,
+  свежесть базы знаний, состояния `match_status`, вкладка `Events`. Типы —
+  из OpenAPI. Демо-данных в коде нет.
 
 Если какое-то утверждение здесь расходится с кодом, верь коду и обнови этот
 файл.
@@ -87,7 +89,11 @@ SLeep — учебный проект для выпускной квалифик
 ```text
 agent/                 Go-агент (пусто): cmd/sleep-agent, internal/{collector,config,transport}
 apps/web/              Интерфейс аналитика: React 19, TypeScript, Vite 8, Tailwind 4, shadcn/ui
-  app/page.tsx         Единственный экран (устройства, вкладки CVE и Events)
+  app/page.tsx         Экран: шапка, список устройств, устройство с вкладками
+  app/cve-tab.tsx      Вкладка CVE: поиск, фильтры, страницы; cve-card.tsx — карточка находки
+  app/devices.tsx      Список устройств, статус агентов и свежесть базы; events-tab.tsx, states.tsx
+  lib/api/             client.ts (запросы, X-Organization-ID), use-resource.ts (загрузка),
+                       schema.d.ts (сгенерирован из services/api/openapi.json — не править)
   app/globals.css      Тема и CSS-переменные
   components/ui/       Сгенерированные компоненты shadcn (стиль base-nova, @base-ui/react)
   src/main.tsx         Точка входа Vite
@@ -103,6 +109,7 @@ services/api/          FastAPI
     repository.py      Доступ к данным (SqlRepository)
     database.py        Engine и сессии
     seed.py            Демо-данные
+  openapi.json         Схема API для генерации типов фронтенда (python -m sleep_api.openapi)
   migrations/          Alembic
   tests/               pytest; conftest.py — фикстура api, support.py — общие помощники
 services/vulndb/       Обновление базы знаний об уязвимостях (единственный сервис с выходом в интернет)
@@ -146,6 +153,7 @@ python -m venv .venv && . .venv/bin/activate
 pip install -e '.[dev]'           # ставит и sleep-vulndb из ../vulndb (не из PyPI)
 pytest                             # unit-тесты и проверка миграций на SQLite
 uvicorn sleep_api.main:app --reload
+python -m sleep_api.openapi > openapi.json   # после изменения models.py или main.py, затем pnpm gen:api
 ```
 
 Работа с БД (в основном compose PostgreSQL наружу не публикуется):
@@ -187,9 +195,10 @@ docker compose exec vulndb sleep-vulndb status   # в запущенном ст�
 
 ```bash
 pnpm install
-pnpm dev        # Vite dev server
+pnpm dev        # Vite dev server; /api проксируется на 127.0.0.1:8000 (SLEEP_API_URL)
+pnpm gen:api    # типы lib/api/schema.d.ts из ../../services/api/openapi.json
 pnpm build      # tsc --noEmit + vite build
-pnpm lint       # oxlint (с проверкой типов)
+pnpm lint       # oxlint . (с проверкой типов)
 pnpm format     # oxfmt
 ```
 
@@ -207,7 +216,9 @@ pnpm format     # oxfmt
 - `vulndb` — `pytest` сервиса базы уязвимостей на Python 3.12 с PostgreSQL 16
   (миграции в схеме `vulndb`, синхронизация, блокировки, роль `sleep_vulndb`
   через `psql`); интернет не нужен;
-- `web` — `pnpm install --frozen-lockfile`, `pnpm lint`, `pnpm build`;
+- `web` — `pnpm install --frozen-lockfile`, проверка, что `schema.d.ts`
+  совпадает с `openapi.json` (`pnpm gen:api` + `git diff`), `pnpm lint`,
+  `pnpm build`;
 - `stack` — после `api`, `vulndb` и `web`: собирает весь `docker compose` с
   демо-данными и `SLEEP_VULNDB_SOURCES=none` (без внешних источников), ждёт
   `healthy` и проверяет через шлюз, что без логина отвечает `401`, а с логином
@@ -342,8 +353,15 @@ workflow `Test` используется в `publish.yml` — переимено
 - Тексты интерфейса — на русском.
 - `components/ui/*` генерирует shadcn: не правь их вручную без необходимости,
   добавляй новые через `pnpm dlx shadcn add …`.
-- Скрипт `lint` перечисляет файлы явно: **добавляй новые файлы в список** в
-  `package.json`, иначе линтер их не проверит.
+- `pnpm lint` проверяет весь проект (`oxlint .`); сгенерированный код
+  (`components/ui`, `hooks`, `lib/api/schema.d.ts`) исключён в
+  `.oxlintrc.json`.
+- Типы данных API не пишутся руками: они берутся из `lib/api/schema.d.ts`
+  через `lib/api/client.ts`. Изменил контракт API — обнови
+  `services/api/openapi.json`, затем `pnpm gen:api`.
+- Данные загружаются хуком `useResource` (`lib/api/use-resource.ts`):
+  загрузка, ошибка, обновление. Если сопоставление не прошло
+  (`match_status` не `ok`), не показывай нули: «—» и причина.
 - Форматирование: oxfmt, одинарные кавычки, ширина строки 80.
 
 ## Документация и язык
@@ -374,7 +392,7 @@ workflow `Test` используется в `publish.yml` — переимено
 
 ## Ближайшие задачи
 
-Этап «Раздел CVE» (`docs/cve-minimum.md`, раздел 7) — по порядку (этапы 0–4
+Этап «Раздел CVE» (`docs/cve-minimum.md`, раздел 7) — по порядку (этапы 0–5
 закрыты):
 
 1. ✅ Контракт снимка версии 1, токены устройств, `POST /v1/agent/snapshots`,
@@ -383,7 +401,7 @@ workflow `Test` используется в `publish.yml` — переимено
    доказательства, `match_status`).
 3. ✅ Процесс `matcher`: пересчёт при новом снимке и после обновления базы.
 4. ✅ Приоритет находки и риск устройства.
-5. API для интерфейса и подключение `apps/web` к API.
+5. ✅ API для интерфейса и подключение `apps/web` к API.
 6. Go-агент (можно вести параллельно с 2–5 после шага 1).
 7. Сквозной тест в CI и демонстрация на ВМ.
 

@@ -60,12 +60,39 @@ class Device(BaseModel):
     critical_cve_count: int = Field(ge=0)
     # None until the agent has sent its first snapshot.
     last_seen_at: datetime | None
+    # When the content of the latest snapshot was first received.
+    last_snapshot_at: datetime | None = None
+    # The OSV ecosystem of the device's OS, e.g. "Ubuntu:22.04:LTS".
+    os_ecosystem: str | None = None
+    # Anything but "ok" means the findings may be missing or stale and must
+    # not be shown as "no vulnerabilities" (decision 9); match_detail says why.
+    match_status: MatchStatus = MatchStatus.NO_INVENTORY
+    match_detail: str | None = None
+    matched_at: datetime | None = None
 
 
 class Evidence(BaseModel):
+    """Why a finding applies: an inventory record or a knowledge-base record.
+
+    Every entry has kind, source and summary; the other fields depend on the
+    kind ("package": the installed package; "advisory": the OSV record and the
+    vulnerable interval).
+    """
+
     kind: str
     summary: str
     source: str
+    package: str | None = None
+    version: str | None = None
+    binary_packages: list[str] | None = None
+    snapshot_id: str | None = None
+    advisory_id: str | None = None
+    url: str | None = None
+    ecosystem: str | None = None
+    introduced: str | None = None
+    fixed: str | None = None
+    last_affected: str | None = None
+    reason: str | None = None
 
 
 class CveFinding(BaseModel):
@@ -77,17 +104,53 @@ class CveFinding(BaseModel):
     installed_version: str
     fixed_version: str | None
     severity: Severity
+    advisory_id: str | None = None
+    # The advisory on osv.dev.
+    advisory_url: str | None = None
     cvss_score: float | None = Field(ge=0, le=10)
+    cvss_vector: str | None = None
     epss_probability: float | None = Field(ge=0, le=1)
+    epss_percentile: float | None = Field(default=None, ge=0, le=1)
+    known_exploited: bool = False
     exposure: str | None
+    # Why the installed version is affected, e.g. "1:8.9p1-3ubuntu0.6 < 1:8.9p1-3ubuntu0.10 (fixed version)".
+    reason: str | None = None
     confidence: float = Field(ge=0, le=1)
+    confidence_reason: str | None = None
     # None until the matcher has computed it (docs/cve-minimum.md, 6.5).
     priority_score: int | None = Field(default=None, ge=0, le=100)
     priority_reasons: list[str] = Field(default_factory=list)
     evidence: list[Evidence]
     recommended_action: str
     detected_at: datetime
+    # Set when the finding no longer applies; resolved findings are history.
+    resolved_at: datetime | None = None
+    last_matched_at: datetime | None = None
     updated_at: datetime
+
+
+class CvePage(BaseModel):
+    """One page of a device's findings, highest priority first."""
+
+    items: list[CveFinding]
+    total: int = Field(ge=0)
+    limit: int = Field(ge=1)
+    offset: int = Field(ge=0)
+
+
+class KnowledgeSourceStatus(BaseModel):
+    source: str
+    last_success_at: datetime | None
+    last_full_sync_at: datetime | None
+    consecutive_failures: int = Field(ge=0)
+
+
+class KnowledgeBaseStatus(BaseModel):
+    """Freshness of the global vulnerability knowledge base (no tenant data)."""
+
+    # When the knowledge base last changed; findings are recomputed after it.
+    version: datetime | None
+    sources: list[KnowledgeSourceStatus]
 
 
 class SecurityEvent(BaseModel):

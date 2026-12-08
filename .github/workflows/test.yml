@@ -121,6 +121,14 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # The API's types are generated from services/api/openapi.json (whose
+      # freshness the API tests check), never written by hand.
+      - name: Check generated API types
+        run: |
+          pnpm gen:api
+          git diff --exit-code -- lib/api/schema.d.ts \
+            || { echo "lib/api/schema.d.ts is out of date: run pnpm gen:api"; exit 1; }
+
       - name: Lint
         run: pnpm lint
 
@@ -172,6 +180,7 @@ jobs:
           curl -fsS -u "$auth" "$base/" | grep -q '<div id="root">'
           curl -fsS -u "$auth" "$base/api/health" | grep -q '"ok"'
           curl -fsS -u "$auth" "$base/api/ready" | grep -q '"ready"'
+          curl -fsS -u "$auth" "$base/api/v1/knowledge-base/status" | grep -q '"osv-ubuntu"'
           curl -fsS -u "$auth" -H "$org" "$base/api/v1/devices" | grep -q 'prod-web-01'
 
           # Agent ingestion (docs/cve-minimum.md, 6.2). The body and the token

@@ -24,7 +24,11 @@
   "ignorePatterns": [
     "build/**",
     "dist/**",
-    "coverage/**"
+    "coverage/**",
+    "node_modules/**",
+    "components/ui/**",
+    "hooks/**",
+    "lib/api/schema.d.ts"
   ],
   "rules": {
     "no-array-constructor": "error",

@@ -3,7 +3,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
-from sqlalchemy import ColumnElement, Select, case, func, select
+from sqlalchemy import ColumnElement, Select, case, func, or_, select
+
+from sleep_vulndb.db_models import FEED_SOURCES, FeedStateRecord
 from sqlalchemy.orm import Session
 
 from .db_models import (
@@ -14,13 +16,18 @@ from .db_models import (
     ProbeJobRecord,
     SecurityEventRecord,
 )
+from .matcher import OSV_URL, knowledge_version
 from .models import (
+    CvePage,
     CveFinding,
     Device,
     DeviceStatus,
     EventType,
     Evidence,
     InventorySnapshot,
+    KnowledgeBaseStatus,
+    KnowledgeSourceStatus,
+    MatchStatus,
     ProbeJob,
     SecurityEvent,
     Severity,
@@ -78,48 +85,98 @@ class SqlRepository:
         self,
         organization_id: str,
         device_id: str,
-        severity: Severity | None,
-    ) -> list[CveFinding]:
+        *,
+        severity: Severity | None = None,
+        kev: bool | None = None,
+        has_fix: bool | None = None,
+        include_resolved: bool = False,
+        query: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> CvePage:
+        """A page of the device's findings, highest priority first.
+
+        Without include_resolved only active findings are listed. ``query``
+        matches the CVE id, the component or the title (case-insensitive).
+        """
         device = self._device_record(organization_id, device_id)
         if device is None:
-            return []
+            return CvePage(items=[], total=0, limit=limit, offset=offset)
 
+        conditions: list[ColumnElement[bool]] = [
+            CveFindingRecord.organization_id == organization_id,
+            CveFindingRecord.device_id == device.id,
+        ]
+        if not include_resolved:
+            conditions.append(active_finding())
+        if severity is not None:
+            conditions.append(CveFindingRecord.severity == severity.value)
+        if kev is not None:
+            conditions.append(CveFindingRecord.known_exploited.is_(kev))
+        if has_fix is not None:
+            conditions.append(
+                CveFindingRecord.fixed_version.is_not(None) if has_fix else CveFindingRecord.fixed_version.is_(None)
+            )
+        if query and query.strip():
+            pattern = f"%{_escape_like(query.strip().lower())}%"
+            conditions.append(
+                or_(
+                    func.lower(CveFindingRecord.cve_id).like(pattern, escape="\\"),
+                    func.lower(CveFindingRecord.component).like(pattern, escape="\\"),
+                    func.lower(CveFindingRecord.title).like(pattern, escape="\\"),
+                )
+            )
+
+        total = self.session.scalar(select(func.count(CveFindingRecord.id)).where(*conditions)) or 0
         statement = (
             select(CveFindingRecord)
-            .where(
-                CveFindingRecord.organization_id == organization_id,
-                CveFindingRecord.device_id == device.id,
-                active_finding(),
-            )
+            .where(*conditions)
             .order_by(
+                CveFindingRecord.resolved_at.is_not(None),
                 CveFindingRecord.priority_score.desc().nulls_last(),
                 CveFindingRecord.cvss_score.desc().nulls_last(),
                 CveFindingRecord.cve_id,
             )
+            .limit(limit)
+            .offset(offset)
         )
-        if severity is not None:
-            statement = statement.where(CveFindingRecord.severity == severity.value)
-
-        return [self._cve(record, device.external_id) for record in self.session.scalars(statement).all()]
+        items = [self._cve(record, device.external_id) for record in self.session.scalars(statement).all()]
+        return CvePage(items=items, total=total, limit=limit, offset=offset)
 
     def get_cve(
         self,
         organization_id: str,
         device_id: str,
         cve_id: str,
+        *,
+        include_resolved: bool = False,
     ) -> CveFinding | None:
         device = self._device_record(organization_id, device_id)
         if device is None:
             return None
-        record = self.session.scalar(
-            select(CveFindingRecord).where(
-                CveFindingRecord.organization_id == organization_id,
-                CveFindingRecord.device_id == device.id,
-                CveFindingRecord.cve_id == cve_id,
-                active_finding(),
-            )
+        statement = select(CveFindingRecord).where(
+            CveFindingRecord.organization_id == organization_id,
+            CveFindingRecord.device_id == device.id,
+            CveFindingRecord.cve_id == cve_id,
         )
+        if not include_resolved:
+            statement = statement.where(active_finding())
+        record = self.session.scalar(statement)
         return self._cve(record, device.external_id) if record else None
+
+    def knowledge_base_status(self) -> KnowledgeBaseStatus:
+        """Freshness of the global knowledge base, read through sleep-vulndb's models."""
+        states = {state.source: state for state in self.session.scalars(select(FeedStateRecord))}
+        sources = [
+            KnowledgeSourceStatus(
+                source=source,
+                last_success_at=_aware(states[source].last_success_at) if source in states else None,
+                last_full_sync_at=_aware(states[source].last_full_sync_at) if source in states else None,
+                consecutive_failures=states[source].consecutive_failures if source in states else 0,
+            )
+            for source in FEED_SOURCES
+        ]
+        return KnowledgeBaseStatus(version=knowledge_version(self.session), sources=sources)
 
     def list_events(
         self,
@@ -317,6 +374,15 @@ class SqlRepository:
             .group_by(CveFindingRecord.device_id)
             .subquery()
         )
+        last_snapshot_at = (
+            select(func.max(InventorySnapshotRecord.created_at))
+            .where(
+                InventorySnapshotRecord.organization_id == DeviceRecord.organization_id,
+                InventorySnapshotRecord.device_id == DeviceRecord.id,
+            )
+            .correlate(DeviceRecord)
+            .scalar_subquery()
+        )
         # Ties go to the lowest CVE id, so the answer is deterministic.
         risk_finding = (
             select(CveFindingRecord.cve_id)
@@ -338,6 +404,7 @@ class SqlRepository:
                 func.coalesce(counts.c.critical_cve_count, 0),
                 func.coalesce(counts.c.risk_score, 0),
                 risk_finding,
+                last_snapshot_at,
             )
             .outerjoin(counts, counts.c.device_id == DeviceRecord.id)
             .where(DeviceRecord.organization_id == organization_id)
@@ -350,6 +417,7 @@ class SqlRepository:
         critical_cve_count: int,
         risk_score: int,
         risk_finding: str | None,
+        last_snapshot_at: datetime | None,
     ) -> Device:
         return Device(
             id=record.external_id,
@@ -364,6 +432,11 @@ class SqlRepository:
             cve_count=int(cve_count),
             critical_cve_count=int(critical_cve_count),
             last_seen_at=record.last_seen_at,
+            last_snapshot_at=_aware(last_snapshot_at),
+            os_ecosystem=record.os_ecosystem,
+            match_status=MatchStatus(record.match_status),
+            match_detail=record.match_detail,
+            matched_at=record.matched_at,
         )
 
     @staticmethod
@@ -377,15 +450,24 @@ class SqlRepository:
             installed_version=record.installed_version,
             fixed_version=record.fixed_version,
             severity=Severity(record.severity),
+            advisory_id=record.advisory_id,
+            advisory_url=OSV_URL.format(advisory_id=record.advisory_id) if record.advisory_id else None,
             cvss_score=record.cvss_score,
+            cvss_vector=record.cvss_vector,
             epss_probability=record.epss_probability,
+            epss_percentile=record.epss_percentile,
+            known_exploited=record.known_exploited,
             exposure=record.exposure,
+            reason=record.reason,
             confidence=record.confidence,
+            confidence_reason=record.confidence_reason,
             priority_score=record.priority_score,
             priority_reasons=list(record.priority_reasons or []),
             evidence=[Evidence.model_validate(item) for item in record.evidence],
             recommended_action=record.recommended_action,
             detected_at=record.detected_at,
+            resolved_at=record.resolved_at,
+            last_matched_at=record.last_matched_at,
             updated_at=record.updated_at,
         )
 
@@ -406,3 +488,13 @@ class SqlRepository:
             record_count=record.record_count,
             raw_record_refs=record.raw_record_refs,
         )
+
+
+def _escape_like(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _aware(value: datetime | None) -> datetime | None:
+    if value is not None and value.tzinfo is None:  # SQLite returns naive UTC
+        return value.replace(tzinfo=UTC)
+    return value

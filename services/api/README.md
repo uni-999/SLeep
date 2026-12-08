@@ -106,6 +106,28 @@ priority first. A device is
 `online` if its agent reported in the last 150 minutes
 (`SLEEP_DEVICE_OFFLINE_AFTER_MINUTES`).
 
+## Workspace API
+
+- `GET /v1/devices`: devices with their CVE counters, risk, OS ecosystem,
+  last snapshot time and matching state (`match_status`, `match_detail`).
+- `GET /v1/devices/{id}/cves`: a page `{items, total, limit, offset}` of the
+  device's findings, highest priority first; filters `severity`, `kev`,
+  `has_fix`, `include_resolved`, search `q`, paging `limit` (≤ 200) and
+  `offset`.
+- `GET /v1/devices/{id}/cves/{cve_id}`: one finding with its evidence,
+  active or resolved.
+- `GET /v1/knowledge-base/status`: when each knowledge-base source last
+  updated (global data, no organization header).
+
+The web app's TypeScript types are generated from `openapi.json` in this
+directory. After changing `models.py` or `main.py`, regenerate it; a test fails
+while it is out of date:
+
+```bash
+python -m sleep_api.openapi > openapi.json
+cd ../../apps/web && pnpm gen:api
+```
+
 Every analyst-facing tenant route currently requires `X-Organization-ID`. This is a
 development boundary only; production authentication will derive the tenant and
 role from verified identity claims instead of trusting a client-provided header.

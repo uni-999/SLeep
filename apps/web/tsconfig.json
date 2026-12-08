@@ -17,6 +17,6 @@
       "@/*": ["./*"]
     }
   },
-  "include": ["src", "app/page.tsx", "components", "hooks", "lib", "vite.config.ts"],
+  "include": ["src", "app", "components", "hooks", "lib", "vite.config.ts"],
   "exclude": ["node_modules", "dist"]
 }

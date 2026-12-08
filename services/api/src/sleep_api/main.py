@@ -26,9 +26,11 @@ from .database import get_session
 from .models import (
     MAX_SNAPSHOT_BYTES,
     CveFinding,
+    CvePage,
     Device,
     EventType,
     InventorySnapshot,
+    KnowledgeBaseStatus,
     ProbeJob,
     ProbeRequest,
     SecurityEvent,
@@ -104,15 +106,48 @@ def get_device(device_id: str, org_id: OrganizationId, repository: Repository) -
     return require_device(repository, org_id, device_id)
 
 
-@app.get("/v1/devices/{device_id}/cves", response_model=list[CveFinding])
+@app.get("/v1/devices/{device_id}/cves", response_model=CvePage)
 def list_cves(
     device_id: str,
     org_id: OrganizationId,
     repository: Repository,
     severity: Annotated[Severity | None, Query()] = None,
-) -> list[CveFinding]:
+    kev: Annotated[bool | None, Query(description="Only findings in (true) or not in (false) CISA KEV")] = None,
+    has_fix: Annotated[bool | None, Query(description="Only findings with (true) or without (false) a fixed version")] = None,
+    include_resolved: Annotated[bool, Query(description="Also list findings that no longer apply")] = False,
+    q: Annotated[str | None, Query(max_length=100, description="Substring of the CVE id, component or title")] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> CvePage:
+    """The device's findings, highest priority first (active ones before resolved ones)."""
     require_device(repository, org_id, device_id)
-    return repository.list_cves(org_id, device_id, severity)
+    return repository.list_cves(
+        org_id,
+        device_id,
+        severity=severity,
+        kev=kev,
+        has_fix=has_fix,
+        include_resolved=include_resolved,
+        query=q,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@app.get("/v1/devices/{device_id}/cves/{cve_id}", response_model=CveFinding)
+def get_cve(device_id: str, cve_id: str, org_id: OrganizationId, repository: Repository) -> CveFinding:
+    """One finding with its evidence, active or resolved."""
+    require_device(repository, org_id, device_id)
+    finding = repository.get_cve(org_id, device_id, cve_id, include_resolved=True)
+    if finding is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="CVE finding not found")
+    return finding
+
+
+@app.get("/v1/knowledge-base/status", response_model=KnowledgeBaseStatus)
+def knowledge_base_status(repository: Repository) -> KnowledgeBaseStatus:
+    """When each knowledge-base source last updated. Global reference data, no tenant."""
+    return repository.knowledge_base_status()
 
 
 @app.get("/v1/devices/{device_id}/events", response_model=list[SecurityEvent])

@@ -533,7 +533,7 @@ def test_seed_snapshot_matches_the_real_osv_record() -> None:
     try:
         client = TestClient(app)
         headers = {"X-Organization-ID": "org-demo"}
-        [cve] = client.get("/v1/devices/prod-web-01/cves", headers=headers).json()
+        [cve] = client.get("/v1/devices/prod-web-01/cves", headers=headers).json()["items"]
         listed = {item["id"]: item for item in client.get("/v1/devices", headers=headers).json()}
     finally:
         app.dependency_overrides.clear()

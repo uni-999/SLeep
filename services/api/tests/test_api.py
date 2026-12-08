@@ -79,7 +79,7 @@ def test_cves_and_events_are_loaded_from_database(
     events = client.get("/v1/devices/prod-web-01/events", headers=headers)
 
     assert cves.status_code == 200
-    assert cves.json()[0]["id"] == "CVE-2024-6387"
+    assert cves.json()["items"][0]["id"] == "CVE-2024-6387"
     assert events.status_code == 200
     assert events.json()[0]["id"] == "evt-01842"
     with testing_sessions() as session:
@@ -230,8 +230,8 @@ def test_same_external_device_id_is_isolated_between_tenants(
     other_events = client.get("/v1/devices/prod-web-01/events", headers=OTHER_HEADERS)
     other_device = client.get("/v1/devices/prod-web-01", headers=OTHER_HEADERS)
 
-    assert [item["id"] for item in other_cves.json()] == ["CVE-2026-0001"]
-    assert [item["id"] for item in demo_cves.json()] == ["CVE-2024-6387"]
+    assert [item["id"] for item in other_cves.json()["items"]] == ["CVE-2026-0001"]
+    assert [item["id"] for item in demo_cves.json()["items"]] == ["CVE-2024-6387"]
     assert other_events.json() == []
     assert other_device.json()["platform"] == "Debian 12"
     assert other_device.json()["cve_count"] == 1
@@ -276,7 +276,7 @@ def test_cve_severity_filter(
     response = client.get(f"/v1/devices/prod-web-01/cves?{query}", headers=DEMO_HEADERS)
     assert response.status_code == expected_status
     if expected_ids is not None:
-        assert [item["id"] for item in response.json()] == expected_ids
+        assert [item["id"] for item in response.json()["items"]] == expected_ids
 
 
 @pytest.mark.parametrize(

@@ -201,7 +201,7 @@ def test_cves_are_listed_by_priority_with_reasons(api: tuple[TestClient, Session
 
     response = client.get("/v1/devices/prod-web-01/cves", headers={"X-Organization-ID": "org-demo"})
 
-    listed = [(item["id"], item["priority_score"], item["priority_reasons"]) for item in response.json()]
+    listed = [(item["id"], item["priority_score"], item["priority_reasons"]) for item in response.json()["items"]]
     assert listed == [
         ("CVE-2026-0002", 79, ["test priority 79"]),
         ("CVE-2026-0001", 40, ["test priority 40"]),
