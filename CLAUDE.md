@@ -49,10 +49,12 @@ SLeep — учебный проект для выпускной квалифик
   экосистему OSV, проверяет готовность базы знаний, одним пакетным запросом
   находит CVE и создаёт, обновляет, закрывает (`resolved_at`) и снова
   открывает `cve_findings` с причиной, уверенностью, доказательствами и
-  рекомендацией; у устройства — `match_status` и `match_detail`. Пока
-  запускается только вручную (`python -m sleep_api.matcher once`): процесса,
-  который пересчитывает сам, ещё нет (шаг 3). Статус устройства
-  `online`/`offline` вычисляется из `last_seen_at`.
+  рекомендацией; у устройства — `match_status` и `match_detail`. Статус
+  устройства `online`/`offline` вычисляется из `last_seen_at`.
+- **Пересчёт** (шаг 3) готов: сервис `matcher` в `compose.yaml`
+  (`python -m sleep_api.matcher run`) раз в 15 с сопоставляет устройства с
+  новым снимком и все устройства после обновления базы знаний; healthcheck по
+  пульсу.
 - **Доступ к сайту** закрыт HTTP basic auth в Caddy (локально
   `analyst` / `sleep-local`) — временно, до настоящей аутентификации.
   Исключение — ровно `POST /api/v1/agent/snapshots`: его защищает токен
@@ -68,8 +70,8 @@ SLeep — учебный проект для выпускной квалифик
   ни одной CVE-находки: их создаёт `matcher`, когда база знаний загружена.
   Тестам находка нужна — её добавляет фикстура `api` в `tests/conftest.py`.
 - **Агент на Go** (`agent/`) — не начат: в репозитории только пустые каталоги.
-- **Обработка данных** — автоматический пересчёт находок (шаг 3), приоритет
-  и риск (шаг 4), кластеризация событий и план исправлений не начаты.
+- **Обработка данных** — приоритет и риск (шаг 4), кластеризация событий и
+  план исправлений не начаты.
 - **Расследование инцидентов** — специфицировано, не реализовано.
 - **Веб-интерфейс** не обращается к API: данные захардкожены в
   `apps/web/app/page.tsx`.
@@ -92,7 +94,7 @@ services/api/          FastAPI
     models.py          Pydantic-модели — контракт API и снимок агента версии 1
     agent.py           Токены агента, хеш содержимого снимка, чтение тела с лимитом и gzip
     admin.py           Команда администрирования: org create, device create/token/revoke
-    matcher.py         Сопоставление снимка с базой знаний → cve_findings; команда once
+    matcher.py         Сопоставление снимка с базой знаний → cve_findings; команды run, once, health
     db_models.py       SQLAlchemy-модели
     repository.py      Доступ к данным (SqlRepository)
     database.py        Engine и сессии
@@ -114,7 +116,7 @@ services/vulndb/       Обновление базы знаний об уязв�
   tests/               pytest; источники подменяются фейковым HTTP
 deploy/Caddyfile       Единая точка входа: / → web, /api/* → api; POST /api/v1/agent/snapshots — без basic_auth
 deploy/postgres/vulndb-role.sql  Роль sleep_vulndb: владеет только схемой vulndb
-compose.yaml           gateway (Caddy), web (nginx), api, vulndb, vulndb-init (создаёт роль), postgres
+compose.yaml           gateway (Caddy), web (nginx), api, matcher (образ API), vulndb, vulndb-init (создаёт роль), postgres
 compose.dev.yaml       Только для разработки: PostgreSQL на 127.0.0.1:5432
 docs/                  Документация продукта
 ```
@@ -155,7 +157,8 @@ python -m sleep_api.admin device create --org org-acme --id web-01   # печа�
 python -m sleep_api.admin device token --org org-demo --id prod-web-01  # новый токен, прежний отзывается
 python -m sleep_api.admin device revoke --org org-demo --id prod-web-01
 docker compose exec -T api python -m sleep_api.admin …              # то же в запущенном стеке
-python -m sleep_api.matcher once                                  # сопоставить все устройства
+python -m sleep_api.matcher run                                   # цикл пересчёта (в стеке — сервис matcher)
+python -m sleep_api.matcher once                                  # сопоставить все устройства один раз
 python -m sleep_api.matcher once --org org-demo --device prod-web-01
 SLEEP_TEST_DATABASE_URL='postgresql+psycopg://…/test_db' pytest   # тест миграций на PostgreSQL
 ```
@@ -207,8 +210,9 @@ pnpm format     # oxfmt
   открываются интерфейс, `/api/health`, `/api/ready` и устройства; что
   `POST /api/v1/agent/snapshots` без токена получает `401` от API (не от
   `basic_auth`), соседние пути закрыты, а с токеном из `sleep_api.admin`
-  снимок принимается (`202`, повтор — `200`, gzip); что `matcher once` в
-  контейнере API на пустой базе знаний даёт `knowledge_base_not_ready`; затем
+  снимок принимается (`202`, повтор — `200`, gzip); что сервис `matcher`
+  здоров и сам сопоставляет этот снимок, а `matcher once` в контейнере API на
+  пустой базе знаний даёт `knowledge_base_not_ready`; затем
   проверяет `sleep-vulndb status` и `health` внутри контейнера и что роль
   `sleep_vulndb` — не суперпользователь, владеет схемой `vulndb` и не читает
   таблицы API.
@@ -364,14 +368,14 @@ workflow `Test` используется в `publish.yml` — переимено
 
 ## Ближайшие задачи
 
-Этап «Раздел CVE» (`docs/cve-minimum.md`, раздел 7) — по порядку (этапы 0–2
+Этап «Раздел CVE» (`docs/cve-minimum.md`, раздел 7) — по порядку (этапы 0–3
 закрыты):
 
 1. ✅ Контракт снимка версии 1, токены устройств, `POST /v1/agent/snapshots`,
    маршрут агента в Caddy, исправленный seed.
 2. ✅ Сопоставление снимка с базой знаний → `cve_findings` (upsert и закрытие,
    доказательства, `match_status`).
-3. Процесс `matcher`: пересчёт при новом снимке и после обновления базы.
+3. ✅ Процесс `matcher`: пересчёт при новом снимке и после обновления базы.
 4. Приоритет находки и риск устройства.
 5. API для интерфейса и подключение `apps/web` к API.
 6. Go-агент (можно вести параллельно с 2–5 после шага 1).

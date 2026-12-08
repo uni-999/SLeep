@@ -207,6 +207,26 @@ jobs:
           curl -fsS -u "$auth" -H "$org" "$base/api/v1/devices/prod-web-01" | grep -q 'Ubuntu 22.04 smoke'
           rm -f agent-auth.txt snapshot.json
 
+          # The matcher service picks up the new snapshot by itself, before
+          # any manual run (docs/cve-minimum.md, criterion 2: within a minute).
+          # With the feeds off the honest answer is knowledge_base_not_ready.
+          docker compose exec -T matcher python -m sleep_api.matcher health
+          matched=''
+          for _ in $(seq 1 30); do
+            matched=$(docker compose exec -T postgres psql -U sleep -d sleep -Atc \
+              "SELECT d.match_status FROM devices AS d
+               WHERE d.external_id = 'prod-web-01' AND d.matched_snapshot_id =
+                 (SELECT s.id FROM inventory_snapshots AS s WHERE s.device_id = d.id
+                  ORDER BY s.created_at DESC LIMIT 1)")
+            [ "$matched" = knowledge_base_not_ready ] && break
+            sleep 2
+          done
+          if [ "$matched" != knowledge_base_not_ready ]; then
+            echo "FAIL: the matcher service did not match the new snapshot (got '$matched')"
+            exit 1
+          fi
+          echo "ok: the matcher service matched the new snapshot"
+
           # The API image carries the knowledge-base package it matches against.
           docker compose exec -T api python -c 'import sleep_vulndb.lookup'
 

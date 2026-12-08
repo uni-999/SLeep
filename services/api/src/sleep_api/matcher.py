@@ -21,22 +21,32 @@ finding: ``reason``, ``confidence_reason`` and ``evidence``.
 The API reads the knowledge base only through the sleep-vulndb package
 (decision 5): ``find_affecting_many`` and its read-only models.
 
-    python -m sleep_api.matcher once                      # every device
+    python -m sleep_api.matcher run                       # the service loop (compose: matcher)
+    python -m sleep_api.matcher once                      # every device, once
     python -m sleep_api.matcher once --org org-demo --device prod-web-01
+    python -m sleep_api.matcher health                    # container healthcheck
 
-The polling loop (``matcher run``) comes with step 3.
+``run`` (docs/cve-minimum.md, step 3) re-matches a device when its latest
+snapshot is not the one it was matched against, when the knowledge base is
+newer than the version it was matched against, or when it was never matched
+(decision 3: one path for both reasons, the API only stores snapshots).
 """
 
 import argparse
+import json
 import logging
+import os
 import re
+import signal
 import sys
+import threading
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from pydantic import ValidationError
 from sqlalchemy import func, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from sleep_vulndb.db_models import AffectedPackageRecord, FeedStateRecord, SyncRunRecord
@@ -46,7 +56,8 @@ from .db_models import CveFindingRecord, DeviceRecord, InventorySnapshotRecord
 from .models import InventorySnapshot, MatchStatus, Severity, SnapshotOs
 
 
-logger = logging.getLogger(__name__)
+# A fixed name: under "python -m" __name__ would be "__main__".
+logger = logging.getLogger("sleep_api.matcher")
 
 OSV_URL = "https://osv.dev/vulnerability/{advisory_id}"
 
@@ -383,6 +394,15 @@ def match_all(
             query = query.where(DeviceRecord.external_id == device_external_id)
         devices = session.execute(query.order_by(DeviceRecord.organization_id, DeviceRecord.external_id)).all()
 
+    return match_devices(sessions, [(org_id, internal_id, external_id) for org_id, internal_id, external_id in devices], now)
+
+
+def match_devices(
+    sessions: sessionmaker[Session],
+    devices: Sequence[tuple[str, str, str]],
+    now: datetime | None = None,
+) -> list[MatchResult]:
+    """Match the given (organization, internal id, external id) devices."""
     results = []
     for org_id, internal_id, external_id in devices:
         with sessions() as session:
@@ -408,6 +428,193 @@ def _mark_error(
     return MatchResult(organization_id=organization_id, device_id=external_id, status=MatchStatus.ERROR, detail=detail)
 
 
+# The service loop -------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class LoopSettings:
+    # A new snapshot is matched within about one tick (criterion 2: a minute).
+    tick_seconds: int = 15
+    # A device whose matching failed is retried after this pause, not every tick.
+    error_retry_minutes: int = 5
+    heartbeat_path: str = "/tmp/sleep-matcher.heartbeat"
+    # One tick longer than this marks the container unhealthy (a hung run).
+    max_tick_minutes: int = 30
+
+    @classmethod
+    def from_env(cls) -> "LoopSettings":
+        defaults = cls()
+        return cls(
+            tick_seconds=_positive_int("SLEEP_MATCHER_TICK_SECONDS", defaults.tick_seconds),
+            error_retry_minutes=_positive_int("SLEEP_MATCHER_ERROR_RETRY_MINUTES", defaults.error_retry_minutes),
+            heartbeat_path=os.getenv("SLEEP_MATCHER_HEARTBEAT_PATH") or defaults.heartbeat_path,
+            max_tick_minutes=_positive_int("SLEEP_MATCHER_MAX_TICK_MINUTES", defaults.max_tick_minutes),
+        )
+
+
+@dataclass(frozen=True)
+class DeviceMatchState:
+    organization_id: str
+    device_id: str
+    external_id: str
+    latest_snapshot_id: str | None
+    matched_snapshot_id: str | None
+    matched_knowledge_version: datetime | None
+    match_status: str
+    matched_at: datetime | None
+
+
+def needs_matching(
+    device: DeviceMatchState,
+    current_version: datetime | None,
+    now: datetime,
+    error_retry: timedelta,
+) -> bool:
+    """Whether the device's findings may be out of date."""
+    matched_at = _aware(device.matched_at)
+    if matched_at is None:
+        return True
+    if device.match_status == MatchStatus.ERROR.value and now - matched_at < error_retry:
+        return False
+    if device.latest_snapshot_id != device.matched_snapshot_id:
+        return True
+    matched_version = _aware(device.matched_knowledge_version)
+    if current_version is not None and (matched_version is None or matched_version < current_version):
+        return True
+    # An error is retried even when nothing changed: it may have been transient.
+    return device.match_status == MatchStatus.ERROR.value
+
+
+def device_states(session: Session) -> list[DeviceMatchState]:
+    latest_snapshot = (
+        select(InventorySnapshotRecord.id)
+        .where(
+            InventorySnapshotRecord.organization_id == DeviceRecord.organization_id,
+            InventorySnapshotRecord.device_id == DeviceRecord.id,
+        )
+        .order_by(InventorySnapshotRecord.created_at.desc(), InventorySnapshotRecord.id)
+        .limit(1)
+        .correlate(DeviceRecord)
+        .scalar_subquery()
+    )
+    rows = session.execute(
+        select(
+            DeviceRecord.organization_id,
+            DeviceRecord.id,
+            DeviceRecord.external_id,
+            latest_snapshot,
+            DeviceRecord.matched_snapshot_id,
+            DeviceRecord.matched_knowledge_version,
+            DeviceRecord.match_status,
+            DeviceRecord.matched_at,
+        ).order_by(DeviceRecord.organization_id, DeviceRecord.external_id)
+    ).all()
+    return [DeviceMatchState(*row) for row in rows]
+
+
+def run_tick(sessions: sessionmaker[Session], settings: LoopSettings, now: datetime | None = None) -> list[MatchResult]:
+    """Match every device whose findings may be out of date."""
+    now = now or datetime.now(UTC)
+    with sessions() as session:
+        current_version = knowledge_version(session)
+        due = [
+            (state.organization_id, state.device_id, state.external_id)
+            for state in device_states(session)
+            if needs_matching(state, current_version, now, timedelta(minutes=settings.error_retry_minutes))
+        ]
+    return match_devices(sessions, due, now)
+
+
+def run_forever(sessions: sessionmaker[Session], settings: LoopSettings, stop: threading.Event) -> None:
+    """Tick until stopped. The heartbeat is refreshed only by a completed tick,
+    so a loop that cannot reach the database turns the container unhealthy."""
+    logger.info("Matcher started: tick %d s", settings.tick_seconds)
+    while not stop.is_set():
+        started = datetime.now(UTC)
+        write_heartbeat(settings.heartbeat_path, tick_started=started)
+        completed = False
+        try:
+            for result in run_tick(sessions, settings, started):
+                log = logger.warning if result.status is MatchStatus.ERROR else logger.info
+                log("%s", result.summary())
+            completed = True
+        except OperationalError as error:
+            # The database is unavailable (starting, restarting): one line per
+            # tick, not a traceback that would bury the rest of the log.
+            message = str(error.orig or error).splitlines()[0]
+            logger.warning("Database unavailable, retrying in %d s: %s", settings.tick_seconds, message)
+        except Exception:
+            logger.exception("Matcher tick failed; retrying in %d s", settings.tick_seconds)
+        # A failed tick leaves the last completion time as it was, so the
+        # heartbeat goes stale while the failures last.
+        write_heartbeat(settings.heartbeat_path, completed=completed)
+        stop.wait(settings.tick_seconds)
+    logger.info("Matcher stopped")
+
+
+def write_heartbeat(path: str, *, tick_started: datetime | None = None, completed: bool = False) -> None:
+    """Atomically record the tick in progress (``tick_started``) or the end of
+    a tick; ``completed`` moves the last successful completion time."""
+    payload: dict[str, str | None] = {
+        "tick_started_at": tick_started.isoformat() if tick_started else None,
+        "completed_at": datetime.now(UTC).isoformat() if completed else _read_heartbeat(path).get("completed_at"),
+    }
+    temporary = f"{path}.tmp"
+    try:
+        with open(temporary, "w", encoding="utf-8") as stream:
+            json.dump(payload, stream)
+        os.replace(temporary, path)
+    except OSError:
+        logger.exception("Cannot write heartbeat file %s", path)
+
+
+def heartbeat_problem(settings: LoopSettings, now: datetime | None = None) -> str | None:
+    """Why the loop looks dead or stuck, or None when it is healthy."""
+    now = now or datetime.now(UTC)
+    payload = _read_heartbeat(settings.heartbeat_path)
+    if not payload:
+        return "the matcher loop has not written a heartbeat yet"
+    tick_started = _parse_time(payload.get("tick_started_at"))
+    completed = _parse_time(payload.get("completed_at"))
+    if tick_started is not None and now - tick_started > timedelta(minutes=settings.max_tick_minutes):
+        minutes = int((now - tick_started).total_seconds() // 60)
+        return f"the current tick has been running for {minutes} min (limit {settings.max_tick_minutes} min)"
+    if tick_started is not None:
+        return None  # a tick is in progress and within its limit
+    # Idle between ticks: allow one missed tick and some slack.
+    limit = timedelta(seconds=2 * settings.tick_seconds + 60)
+    if completed is None or now - completed > limit:
+        return f"no tick completed since {completed.isoformat() if completed else 'start'}"
+    return None
+
+
+def _read_heartbeat(path: str) -> dict[str, str | None]:
+    try:
+        with open(path, encoding="utf-8") as stream:
+            payload = json.load(stream)
+        return payload if isinstance(payload, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _parse_time(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        return _aware(datetime.fromisoformat(value))
+    except ValueError:
+        return None
+
+
+def _positive_int(variable: str, default: int) -> int:
+    value = os.getenv(variable, "").strip()
+    if not value:
+        return default
+    if not value.isdigit() or int(value) < 1:
+        raise ValueError(f"{variable} must be a positive integer, got {value!r}")
+    return int(value)
+
+
 # Helpers and command line -----------------------------------------------------
 
 
@@ -426,10 +633,31 @@ def _aware(value: datetime | None) -> datetime | None:
 def run(arguments: Sequence[str], sessions: sessionmaker[Session]) -> int:
     parser = argparse.ArgumentParser(prog="python -m sleep_api.matcher", description="SLeep CVE matching")
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("run", help="re-match devices whose snapshot or knowledge base changed, until stopped")
     once = commands.add_parser("once", help="match devices once and exit")
     once.add_argument("--org", dest="organization_id", help="only this organization")
     once.add_argument("--device", dest="device_id", help="only this device (external id)")
+    commands.add_parser("health", help="container healthcheck: the loop's heartbeat")
     options = parser.parse_args(arguments)
+
+    if options.command == "health":
+        problem = heartbeat_problem(LoopSettings.from_env())
+        if problem:
+            print(f"unhealthy: {problem}", file=sys.stderr)
+            return 1
+        print("healthy")
+        return 0
+    if options.command == "run":
+        stop = threading.Event()
+
+        def request_stop(signum: int, _frame: object) -> None:
+            logger.info("Received signal %d, finishing the current tick", signum)
+            stop.set()
+
+        signal.signal(signal.SIGTERM, request_stop)
+        signal.signal(signal.SIGINT, request_stop)
+        run_forever(sessions, LoopSettings.from_env(), stop)
+        return 0
 
     results = match_all(sessions, organization_id=options.organization_id, device_external_id=options.device_id)
     for result in results:

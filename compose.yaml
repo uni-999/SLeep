@@ -65,6 +65,46 @@ services:
       postgres:
         condition: service_healthy
 
+  # Matches inventory snapshots against the vulnerability knowledge base and
+  # keeps cve_findings current: on every new snapshot and after every
+  # knowledge-base update (docs/cve-minimum.md, decision 3). Same image as the
+  # API, own process; no inbound traffic and no internet access.
+  matcher:
+    build:
+      context: .
+      dockerfile: services/api/Dockerfile
+    restart: unless-stopped
+    # Not the API entrypoint: the api service applies migrations and seeds.
+    entrypoint: ["python", "-m", "sleep_api.matcher"]
+    command: ["run"]
+    environment:
+      SLEEP_DB_HOST: postgres
+      SLEEP_DB_PORT: "5432"
+      SLEEP_DB_NAME: ${POSTGRES_DB:-sleep}
+      SLEEP_DB_USER: ${POSTGRES_USER:-sleep}
+      SLEEP_DB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      SLEEP_MATCHER_TICK_SECONDS: ${SLEEP_MATCHER_TICK_SECONDS:-15}
+    # The image's healthcheck probes the API port; the matcher has its own,
+    # based on the heartbeat its loop writes after every completed tick.
+    healthcheck:
+      test: ["CMD", "python", "-m", "sleep_api.matcher", "health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      start_interval: 2s
+      retries: 3
+    networks:
+      - backend
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      # Migrations of the API tables (api) and of the vulndb schema (vulndb)
+      # are applied before the matcher reads them.
+      api:
+        condition: service_healthy
+      vulndb:
+        condition: service_healthy
+
   # Keeps the global vulnerability knowledge base (OSV Debian/Ubuntu, EPSS,
   # CISA KEV) up to date in the PostgreSQL schema "vulndb". It is the only
   # service with outbound internet access and it accepts no inbound traffic,

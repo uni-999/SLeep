@@ -128,6 +128,20 @@ host without internet access. A feed that is temporarily unreachable does not
 make the container unhealthy; check `sleep-vulndb status` instead. All options
 are listed in [`services/vulndb/README.md`](../services/vulndb/README.md).
 
+## CVE matching
+
+The `matcher` service (built from the API image) turns agent snapshots into
+CVE findings: within about 15 seconds of a new snapshot, and for every device
+after the vulnerability knowledge base changes. It needs no internet access
+and no configuration beyond the database. Until `vulndb` has finished its
+first full download, devices report `knowledge_base_not_ready` instead of
+"no vulnerabilities".
+
+```bash
+docker compose logs -f matcher
+docker compose exec matcher python -m sleep_api.matcher once   # match every device now
+```
+
 ## Registering an agent
 
 Agents authenticate with a per-device token. Create the organization (skip

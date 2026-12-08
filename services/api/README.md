@@ -79,11 +79,20 @@ batch through `sleep-vulndb`, and opens, refreshes, resolves (`resolved_at`)
 or reopens findings with their reason, confidence, evidence and
 recommendation. When it cannot answer (no snapshot, unsupported OS, knowledge
 base not ready, error) it leaves the findings alone and records why in
-`devices.match_status` and `match_detail`. Run it by hand for now:
+`devices.match_status` and `match_detail`.
+
+In the Compose stack it runs as the `matcher` service (same image, its own
+entrypoint). Every 15 seconds (`SLEEP_MATCHER_TICK_SECONDS`) it re-matches the
+devices that have a new snapshot, every device after a knowledge-base update,
+and devices never matched before; a device whose matching failed is retried
+after 5 minutes (`SLEEP_MATCHER_ERROR_RETRY_MINUTES`). Its healthcheck reads
+the heartbeat that each completed tick writes.
 
 ```bash
-python -m sleep_api.matcher once                                   # every device
+python -m sleep_api.matcher run                                    # the loop
+python -m sleep_api.matcher once                                   # every device, once
 python -m sleep_api.matcher once --org org-demo --device prod-web-01
+python -m sleep_api.matcher health
 ```
 
 The API lists and counts only active (not resolved) findings. A device is
