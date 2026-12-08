@@ -95,7 +95,14 @@ python -m sleep_api.matcher once --org org-demo --device prod-web-01
 python -m sleep_api.matcher health
 ```
 
-The API lists and counts only active (not resolved) findings. A device is
+Each finding gets a priority from 0 to 100 with its reasons
+(`sleep_api.risk`, `docs/cve-minimum.md` 6.5): CVSS for the impact, the CISA
+KEV flag or the EPSS percentile for the likelihood. A device's `risk_score`
+is the highest priority among its active findings and `risk_finding` names
+that CVE; like the CVE counters, both are computed on read, never stored.
+
+The API lists and counts only active (not resolved) findings, highest
+priority first. A device is
 `online` if its agent reported in the last 150 minutes
 (`SLEEP_DEVICE_OFFLINE_AFTER_MINUTES`).
 

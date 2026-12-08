@@ -44,9 +44,9 @@ def test_cve_counter_downgrade_restores_values(tmp_path: Path) -> None:
         connection.execute(
             text(
                 "INSERT INTO devices (id, organization_id, external_id, name, platform, role, address,"
-                " risk_score, last_seen_at, created_at, updated_at)"
+                " last_seen_at, created_at, updated_at)"
                 " VALUES ('device-1', 'org-a', 'web-01', 'web-01', 'Ubuntu', 'web', '10.0.0.1',"
-                " 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                " CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
             )
         )
         for index, severity in enumerate(["critical", "high", "critical"]):
@@ -85,9 +85,9 @@ def test_last_seen_downgrade_fills_devices_that_never_reported(tmp_path: Path) -
         connection.execute(
             text(
                 "INSERT INTO devices (id, organization_id, external_id, name, platform, role, address,"
-                " risk_score, last_seen_at, created_at, updated_at)"
+                " last_seen_at, created_at, updated_at)"
                 " VALUES ('device-1', 'org-a', 'web-01', 'web-01', '', '', '',"
-                " 0, NULL, '2026-12-01 10:00:00', CURRENT_TIMESTAMP)"
+                " NULL, '2026-12-01 10:00:00', CURRENT_TIMESTAMP)"
             )
         )
     engine.dispose()
@@ -98,6 +98,50 @@ def test_last_seen_downgrade_fills_devices_that_never_reported(tmp_path: Path) -
         last_seen = connection.execute(text("SELECT last_seen_at FROM devices WHERE id = 'device-1'")).scalar_one()
     engine.dispose()
     assert str(last_seen).startswith("2026-12-01 10:00:00")
+
+
+def test_risk_migration_recomputes_and_restores(tmp_path: Path) -> None:
+    database_url = f"sqlite+pysqlite:///{tmp_path / 'risk.db'}"
+    run_alembic(database_url, "upgrade", "20261208_0006")
+
+    engine = create_engine(database_url)
+    with engine.begin() as connection:
+        connection.execute(
+            text("INSERT INTO organizations (id, name, created_at) VALUES ('org-a', 'A', CURRENT_TIMESTAMP)")
+        )
+        connection.execute(
+            text(
+                "INSERT INTO devices (id, organization_id, external_id, name, platform, role, address,"
+                " risk_score, last_seen_at, created_at, updated_at, match_status, matched_knowledge_version)"
+                " VALUES ('device-1', 'org-a', 'web-01', 'web-01', '', '', '', 0, CURRENT_TIMESTAMP,"
+                " CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 'ok', '2026-12-01 10:00:00')"
+            )
+        )
+        for index, (priority, resolved) in enumerate([(30, None), (79, None), (95, "2026-12-02 10:00:00")]):
+            connection.execute(
+                text(
+                    "INSERT INTO cve_findings (id, organization_id, device_id, cve_id, title, component,"
+                    " installed_version, severity, confidence, evidence, recommended_action, detected_at,"
+                    " updated_at, priority_score, resolved_at)"
+                    " VALUES (:id, 'org-a', 'device-1', :cve_id, 't', 'c', '1', 'high', 0.9, '[]', 'u',"
+                    " CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, :priority, :resolved)"
+                ),
+                {"id": f"f-{index}", "cve_id": f"CVE-2026-000{index}", "priority": priority, "resolved": resolved},
+            )
+    engine.dispose()
+
+    # Upgrade: the matcher is made to recompute every device.
+    run_alembic(database_url, "upgrade", "head")
+    with engine.connect() as connection:
+        version = connection.execute(text("SELECT matched_knowledge_version FROM devices")).scalar_one()
+    assert version is None
+
+    # Downgrade: the stored score is the highest active priority.
+    run_alembic(database_url, "downgrade", "20261208_0006")
+    with engine.connect() as connection:
+        risk = connection.execute(text("SELECT risk_score FROM devices")).scalar_one()
+    engine.dispose()
+    assert risk == 79
 
 
 @pytest.mark.postgres

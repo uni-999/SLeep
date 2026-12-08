@@ -11,7 +11,8 @@ docs/cve-minimum.md, 6.4. For one device, in one transaction:
 4. one batch lookup of every (source package, source version) pair;
 5. one finding per CVE: new ones are opened, existing ones refreshed (and
    reopened if they had been resolved, keeping ``detected_at``), and active
-   findings that no longer apply are resolved (decision 7).
+   findings that no longer apply are resolved (decision 7). Each finding gets
+   its priority (``risk.finding_priority``, 6.5).
 
 When matching cannot run (statuses other than ``ok``) the findings are left
 as they are: a missing or half-loaded knowledge base must never "fix" every
@@ -54,6 +55,7 @@ from sleep_vulndb.lookup import AffectingVulnerability, find_affecting_many
 
 from .db_models import CveFindingRecord, DeviceRecord, InventorySnapshotRecord
 from .models import InventorySnapshot, MatchStatus, Severity, SnapshotOs
+from .risk import finding_priority
 
 
 # A fixed name: under "python -m" __name__ would be "__main__".
@@ -328,12 +330,19 @@ def _finding_values(
             }
         )
 
+    severity = primary.severity if primary.severity in set(Severity) else Severity.UNKNOWN.value
+    priority = finding_priority(
+        cvss_score=primary.cvss_score,
+        severity=severity,
+        known_exploited=primary.known_exploited,
+        epss_percentile=primary.epss_percentile,
+    )
     return {
         "title": _clip(primary.title, 500),
         "component": _clip(", ".join(packages), 255),
         "installed_version": _clip(", ".join(installed), 255),
         "fixed_version": _clip(", ".join(fixed), 255) if fixed else None,
-        "severity": primary.severity if primary.severity in set(Severity) else Severity.UNKNOWN.value,
+        "severity": severity,
         "advisory_id": primary.advisory_id,
         "advisory_source": primary.source,
         "cvss_score": primary.cvss_score,
@@ -344,6 +353,8 @@ def _finding_values(
         "reason": _clip("; ".join(dict.fromkeys(item.reason for item in items)), 1000),
         "confidence": CONFIDENT if bounded else UNFIXED,
         "confidence_reason": CONFIDENT_REASON if bounded else UNFIXED_REASON,
+        "priority_score": priority.score,
+        "priority_reasons": priority.reasons,
         "evidence": evidence,
         "recommended_action": _clip(_recommendation(items, binaries), 1000),
     }

@@ -64,7 +64,7 @@ class SqlRepository:
         rows = self.session.execute(
             self._devices_with_cve_counts(organization_id).order_by(DeviceRecord.name)
         ).all()
-        return [self._device(record, cve_count, critical_count) for record, cve_count, critical_count in rows]
+        return [self._device(*row) for row in rows]
 
     def get_device(self, organization_id: str, device_id: str) -> Device | None:
         row = self.session.execute(
@@ -72,8 +72,7 @@ class SqlRepository:
         ).first()
         if row is None:
             return None
-        record, cve_count, critical_count = row
-        return self._device(record, cve_count, critical_count)
+        return self._device(*row)
 
     def list_cves(
         self,
@@ -92,7 +91,11 @@ class SqlRepository:
                 CveFindingRecord.device_id == device.id,
                 active_finding(),
             )
-            .order_by(CveFindingRecord.cvss_score.desc().nulls_last(), CveFindingRecord.cve_id)
+            .order_by(
+                CveFindingRecord.priority_score.desc().nulls_last(),
+                CveFindingRecord.cvss_score.desc().nulls_last(),
+                CveFindingRecord.cve_id,
+            )
         )
         if severity is not None:
             statement = statement.where(CveFindingRecord.severity == severity.value)
@@ -294,10 +297,12 @@ class SqlRepository:
 
     @staticmethod
     def _devices_with_cve_counts(organization_id: str) -> Select:
-        """Select tenant devices with CVE counters derived from cve_findings.
+        """Select tenant devices with values derived from their active findings.
 
-        Counters are never stored on the device row, so they cannot drift from
-        the findings they summarize.
+        CVE counters, the risk score and the finding that sets it are never
+        stored on the device row (invariant 7), so they cannot drift from the
+        findings they summarize. The risk is the highest finding priority
+        (docs/cve-minimum.md, 6.5): one finding explains it.
         """
         counts = (
             select(
@@ -306,23 +311,46 @@ class SqlRepository:
                 func.sum(
                     case((CveFindingRecord.severity == Severity.CRITICAL.value, 1), else_=0)
                 ).label("critical_cve_count"),
+                func.max(CveFindingRecord.priority_score).label("risk_score"),
             )
             .where(CveFindingRecord.organization_id == organization_id, active_finding())
             .group_by(CveFindingRecord.device_id)
             .subquery()
+        )
+        # Ties go to the lowest CVE id, so the answer is deterministic.
+        risk_finding = (
+            select(CveFindingRecord.cve_id)
+            .where(
+                CveFindingRecord.organization_id == DeviceRecord.organization_id,
+                CveFindingRecord.device_id == DeviceRecord.id,
+                CveFindingRecord.priority_score.is_not(None),
+                active_finding(),
+            )
+            .order_by(CveFindingRecord.priority_score.desc(), CveFindingRecord.cve_id)
+            .limit(1)
+            .correlate(DeviceRecord)
+            .scalar_subquery()
         )
         return (
             select(
                 DeviceRecord,
                 func.coalesce(counts.c.cve_count, 0),
                 func.coalesce(counts.c.critical_cve_count, 0),
+                func.coalesce(counts.c.risk_score, 0),
+                risk_finding,
             )
             .outerjoin(counts, counts.c.device_id == DeviceRecord.id)
             .where(DeviceRecord.organization_id == organization_id)
         )
 
     @staticmethod
-    def _device(record: DeviceRecord, cve_count: int, critical_cve_count: int) -> Device:
+    def _device(
+        record: DeviceRecord,
+        cve_count: int,
+        critical_cve_count: int,
+        risk_score: int,
+        risk_finding: str | None,
+    ) -> Device:
         return Device(
             id=record.external_id,
             organization_id=record.organization_id,
@@ -331,7 +359,8 @@ class SqlRepository:
             role=record.role,
             address=record.address,
             status=device_status(record.last_seen_at),
-            risk_score=record.risk_score,
+            risk_score=int(risk_score),
+            risk_finding=risk_finding,
             cve_count=int(cve_count),
             critical_cve_count=int(critical_cve_count),
             last_seen_at=record.last_seen_at,
@@ -352,6 +381,8 @@ class SqlRepository:
             epss_probability=record.epss_probability,
             exposure=record.exposure,
             confidence=record.confidence,
+            priority_score=record.priority_score,
+            priority_reasons=list(record.priority_reasons or []),
             evidence=[Evidence.model_validate(item) for item in record.evidence],
             recommended_action=record.recommended_action,
             detected_at=record.detected_at,

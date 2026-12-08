@@ -168,7 +168,13 @@ def test_vulnerable_package_becomes_an_explained_finding(knowledge: Sessions) ->
     assert finding.recommended_action == (
         "Обновить openssh до 1:8.9p1-3ubuntu0.10 (apt-get install --only-upgrade openssh-client openssh-server)."
     )
-    assert finding.exposure is None and finding.priority_score is None
+    assert finding.exposure is None
+    assert finding.priority_score == 79  # 100 × 0.81 × 0.97 = 78.57
+    assert finding.priority_reasons == [
+        "CVSS 8.1 → ущерб 0.81",
+        "не в KEV, EPSS-перцентиль 0.97 → вероятность 0.97",
+        "приоритет = 100 × 0.81 × 0.97 = 79",
+    ]
     assert (aware(finding.detected_at), finding.resolved_at) == (T0, None)
 
     [package_evidence, advisory_evidence] = finding.evidence
@@ -229,6 +235,7 @@ def test_repeated_matching_refreshes_knowledge_base_values(knowledge: Sessions) 
     assert (result.opened, result.refreshed) == ([], ["CVE-2024-6387"])
     finding = findings(knowledge)["CVE-2024-6387"]
     assert (finding.epss_percentile, finding.known_exploited) == (0.5, True)
+    assert finding.priority_score == 81  # in KEV: likelihood 1.0
     assert aware(finding.detected_at) == T0
 
 

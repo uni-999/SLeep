@@ -52,7 +52,10 @@ class Device(BaseModel):
     role: str
     address: str
     status: DeviceStatus
+    # The highest priority among active findings, 0 without findings
+    # (docs/cve-minimum.md, 6.5); risk_finding is the CVE that sets it.
     risk_score: int = Field(ge=0, le=100)
+    risk_finding: str | None = None
     cve_count: int = Field(ge=0)
     critical_cve_count: int = Field(ge=0)
     # None until the agent has sent its first snapshot.
@@ -78,6 +81,9 @@ class CveFinding(BaseModel):
     epss_probability: float | None = Field(ge=0, le=1)
     exposure: str | None
     confidence: float = Field(ge=0, le=1)
+    # None until the matcher has computed it (docs/cve-minimum.md, 6.5).
+    priority_score: int | None = Field(default=None, ge=0, le=100)
+    priority_reasons: list[str] = Field(default_factory=list)
     evidence: list[Evidence]
     recommended_action: str
     detected_at: datetime

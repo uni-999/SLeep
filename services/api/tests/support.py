@@ -58,7 +58,7 @@ def add_finding(
             confidence=0.9,
             evidence=[],
             recommended_action="Update the component.",
-            detected_at=device.last_seen_at,
+            detected_at=device.last_seen_at or datetime.now(UTC),
         )
     )
 

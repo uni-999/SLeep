@@ -63,7 +63,6 @@ class DeviceRecord(Base):
     __table_args__ = (
         UniqueConstraint("organization_id", "external_id"),
         UniqueConstraint("organization_id", "id"),
-        CheckConstraint("risk_score BETWEEN 0 AND 100", name="ck_devices_risk_score"),
         CheckConstraint(_in("match_status", MATCH_STATUSES), name="ck_devices_match_status"),
     )
 
@@ -74,8 +73,8 @@ class DeviceRecord(Base):
     platform: Mapped[str] = mapped_column(String(255))
     role: Mapped[str] = mapped_column(String(255))
     address: Mapped[str] = mapped_column(String(255))
-    # online/offline is derived from last_seen_at on read (decision 10).
-    risk_score: Mapped[int] = mapped_column(Integer, default=0)
+    # online/offline (decision 10) and the risk score (6.5) are derived on
+    # read from last_seen_at and the active findings (invariant 7).
     # NULL until the device's agent sends its first snapshot.
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Result of the last CVE matching run (docs/cve-minimum.md, 6.4). The
@@ -192,7 +191,8 @@ class CveFindingRecord(Base):
     reason: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     confidence: Mapped[float] = mapped_column(Float)
     confidence_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
-    # Filled in by the priority formula (docs/cve-minimum.md, 6.5; step 4).
+    # The priority formula (docs/cve-minimum.md, 6.5, sleep_api.risk); NULL
+    # only for findings the matcher has not recomputed yet.
     priority_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
     priority_reasons: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
     evidence: Mapped[list[dict[str, object]]] = mapped_column(JSON, default=list)

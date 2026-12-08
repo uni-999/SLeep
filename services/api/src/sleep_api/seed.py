@@ -75,7 +75,6 @@ def seed_demo(session: Session) -> bool:
         platform="Ubuntu 22.04.4 LTS",
         role="Веб-приложение",
         address="10.24.3.18",
-        risk_score=0,
         last_seen_at=now - timedelta(seconds=18),
     )
     database_device = DeviceRecord(
@@ -85,7 +84,6 @@ def seed_demo(session: Session) -> bool:
         platform="Windows Server 2022",
         role="База данных",
         address="10.24.8.4",
-        risk_score=0,
         last_seen_at=now - timedelta(seconds=31),
     )
     session.add(organization)

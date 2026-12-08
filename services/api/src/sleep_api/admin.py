@@ -60,8 +60,7 @@ def create_device(
             platform="",
             role=role,
             address="",
-            risk_score=0,
-            last_seen_at=None,
+                last_seen_at=None,
         )
     )
     session.flush()
