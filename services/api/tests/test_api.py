@@ -218,7 +218,6 @@ def test_same_external_device_id_is_isolated_between_tenants(
             platform="Debian 12",
             role="Other tenant web",
             address="10.99.0.1",
-            status="online",
             risk_score=10,
             last_seen_at=datetime.now(UTC),
         )

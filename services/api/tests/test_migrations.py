@@ -44,9 +44,9 @@ def test_cve_counter_downgrade_restores_values(tmp_path: Path) -> None:
         connection.execute(
             text(
                 "INSERT INTO devices (id, organization_id, external_id, name, platform, role, address,"
-                " status, risk_score, last_seen_at, created_at, updated_at)"
+                " risk_score, last_seen_at, created_at, updated_at)"
                 " VALUES ('device-1', 'org-a', 'web-01', 'web-01', 'Ubuntu', 'web', '10.0.0.1',"
-                " 'online', 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                " 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
             )
         )
         for index, severity in enumerate(["critical", "high", "critical"]):
@@ -85,9 +85,9 @@ def test_last_seen_downgrade_fills_devices_that_never_reported(tmp_path: Path) -
         connection.execute(
             text(
                 "INSERT INTO devices (id, organization_id, external_id, name, platform, role, address,"
-                " status, risk_score, last_seen_at, created_at, updated_at)"
+                " risk_score, last_seen_at, created_at, updated_at)"
                 " VALUES ('device-1', 'org-a', 'web-01', 'web-01', '', '', '',"
-                " 'offline', 0, NULL, '2026-12-01 10:00:00', CURRENT_TIMESTAMP)"
+                " 0, NULL, '2026-12-01 10:00:00', CURRENT_TIMESTAMP)"
             )
         )
     engine.dispose()

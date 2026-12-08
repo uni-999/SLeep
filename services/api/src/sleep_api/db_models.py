@@ -3,6 +3,7 @@ from uuid import uuid4
 
 from sqlalchemy import (
     JSON,
+    Boolean,
     CheckConstraint,
     DateTime,
     Float,
@@ -12,6 +13,7 @@ from sqlalchemy import (
     Integer,
     String,
     UniqueConstraint,
+    false,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -25,6 +27,15 @@ def new_id() -> str:
 
 def now_utc() -> datetime:
     return datetime.now(UTC)
+
+
+# Kept in step with models.MatchStatus and models.Severity.
+MATCH_STATUSES = ("ok", "no_inventory", "unsupported_os", "knowledge_base_not_ready", "error")
+FINDING_SEVERITIES = ("critical", "high", "medium", "low", "info", "unknown")
+
+
+def _in(column: str, values: tuple[str, ...]) -> str:
+    return f"{column} IN ({', '.join(repr(value) for value in values)})"
 
 
 class OrganizationRecord(Base):
@@ -52,8 +63,8 @@ class DeviceRecord(Base):
     __table_args__ = (
         UniqueConstraint("organization_id", "external_id"),
         UniqueConstraint("organization_id", "id"),
-        CheckConstraint("status IN ('online', 'degraded', 'offline')", name="ck_devices_status"),
         CheckConstraint("risk_score BETWEEN 0 AND 100", name="ck_devices_risk_score"),
+        CheckConstraint(_in("match_status", MATCH_STATUSES), name="ck_devices_match_status"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
@@ -63,10 +74,22 @@ class DeviceRecord(Base):
     platform: Mapped[str] = mapped_column(String(255))
     role: Mapped[str] = mapped_column(String(255))
     address: Mapped[str] = mapped_column(String(255))
-    status: Mapped[str] = mapped_column(String(32))
+    # online/offline is derived from last_seen_at on read (decision 10).
     risk_score: Mapped[int] = mapped_column(Integer, default=0)
     # NULL until the device's agent sends its first snapshot.
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Result of the last CVE matching run (docs/cve-minimum.md, 6.4). The
+    # matcher re-runs when the latest snapshot is not matched_snapshot_id or
+    # the knowledge base is newer than matched_knowledge_version.
+    os_ecosystem: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    match_status: Mapped[str] = mapped_column(String(32), default="no_inventory", server_default="no_inventory")
+    match_detail: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # The snapshot the findings were computed from. Not a foreign key: it is a
+    # marker the matcher compares with the latest snapshot id, and snapshots
+    # are only deleted together with their device.
+    matched_snapshot_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    matched_knowledge_version: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    matched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, onupdate=now_utc)
 
@@ -139,13 +162,12 @@ class CveFindingRecord(Base):
             ["devices.organization_id", "devices.id"],
             ondelete="CASCADE",
         ),
-        CheckConstraint(
-            "severity IN ('critical', 'high', 'medium', 'low', 'info')",
-            name="ck_cve_findings_severity",
-        ),
+        CheckConstraint(_in("severity", FINDING_SEVERITIES), name="ck_cve_findings_severity"),
         CheckConstraint("cvss_score BETWEEN 0 AND 10", name="ck_cve_findings_cvss_score"),
         CheckConstraint("epss_probability BETWEEN 0 AND 1", name="ck_cve_findings_epss_probability"),
+        CheckConstraint("epss_percentile BETWEEN 0 AND 1", name="ck_cve_findings_epss_percentile"),
         CheckConstraint("confidence BETWEEN 0 AND 1", name="ck_cve_findings_confidence"),
+        CheckConstraint("priority_score BETWEEN 0 AND 100", name="ck_cve_findings_priority_score"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
@@ -157,13 +179,29 @@ class CveFindingRecord(Base):
     installed_version: Mapped[str] = mapped_column(String(255))
     fixed_version: Mapped[str | None] = mapped_column(String(255), nullable=True)
     severity: Mapped[str] = mapped_column(String(16), index=True)
-    cvss_score: Mapped[float] = mapped_column(Float)
-    epss_probability: Mapped[float] = mapped_column(Float)
-    exposure: Mapped[str] = mapped_column(String(500))
+    # Knowledge-base values are copied into the finding and refreshed by every
+    # matching run (decision 8). Missing data stays NULL, never invented.
+    advisory_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    advisory_source: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    cvss_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    cvss_vector: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    epss_probability: Mapped[float | None] = mapped_column(Float, nullable=True)
+    epss_percentile: Mapped[float | None] = mapped_column(Float, nullable=True)
+    known_exploited: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    exposure: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    reason: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     confidence: Mapped[float] = mapped_column(Float)
-    evidence: Mapped[list[dict[str, str]]] = mapped_column(JSON, default=list)
+    confidence_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # Filled in by the priority formula (docs/cve-minimum.md, 6.5; step 4).
+    priority_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    priority_reasons: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
+    evidence: Mapped[list[dict[str, object]]] = mapped_column(JSON, default=list)
     recommended_action: Mapped[str] = mapped_column(String(1000))
     detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # Set when the vulnerability no longer applies; cleared if it applies
+    # again, keeping detected_at (decision 7). Findings are never deleted.
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_matched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, onupdate=now_utc)
 
 

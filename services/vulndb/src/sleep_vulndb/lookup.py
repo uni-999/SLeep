@@ -42,6 +42,12 @@ class AffectingVulnerability:
     epss_percentile: float | None
     known_exploited: bool
     reason: str
+    # The vulnerable interval the version fell into. fixed_version is its
+    # exclusive upper bound; last_affected the inclusive one; neither means the
+    # distribution has not published a fix. introduced None means "from the
+    # first version".
+    introduced: str | None = None
+    last_affected: str | None = None
 
 
 @dataclass(frozen=True)
@@ -126,6 +132,8 @@ def find_affecting_many(session: Session, ecosystem: str, packages: Iterable[tup
                         epss_percentile=row.epss_percentile,
                         known_exploited=row.kev_cve_id is not None,
                         reason=_reason(version, row.introduced, row.fixed, row.last_affected),
+                        introduced=row.introduced,
+                        last_affected=row.last_affected,
                     )
                 )
 

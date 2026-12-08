@@ -210,6 +210,12 @@ jobs:
           # The API image carries the knowledge-base package it matches against.
           docker compose exec -T api python -c 'import sleep_vulndb.lookup'
 
+          # CVE matching reads the vulndb schema. With the feeds off the
+          # knowledge base is empty, which must be reported, not taken for
+          # "no vulnerabilities" (docs/cve-minimum.md, decision 9).
+          docker compose exec -T api python -m sleep_api.matcher once \
+            | grep -q '^org-demo/prod-web-01: knowledge_base_not_ready'
+
           # The updater migrated its schema and its loop is alive.
           docker compose exec -T vulndb sleep-vulndb status | grep -q '^osv-ubuntu'
           docker compose exec -T vulndb sleep-vulndb health

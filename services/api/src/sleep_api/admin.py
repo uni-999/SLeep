@@ -22,7 +22,6 @@ from sqlalchemy.orm import Session
 
 from .agent import generate_token, hash_token
 from .db_models import AgentTokenRecord, DeviceRecord, OrganizationRecord
-from .models import DeviceStatus
 
 
 class AdminError(Exception):
@@ -61,7 +60,6 @@ def create_device(
             platform="",
             role=role,
             address="",
-            status=DeviceStatus.OFFLINE.value,
             risk_score=0,
             last_seen_at=None,
         )

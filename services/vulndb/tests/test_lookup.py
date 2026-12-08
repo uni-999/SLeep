@@ -59,6 +59,29 @@ def test_vulnerable_version_is_reported_with_context(knowledge: sessionmaker[Ses
     assert item.reason == "1:8.9p1-3ubuntu0.6 < 1:8.9p1-3ubuntu0.10 (fixed version)"
 
 
+def test_answer_carries_the_matched_interval(knowledge: sessionmaker[Session]) -> None:
+    """CVE matching explains findings with the interval and rates its confidence by it."""
+    ubuntu = OSV_SOURCES["osv-ubuntu"]
+    last_affected = ubuntu.parse(
+        osv_record("UBUNTU-CVE-2026-1002", package="bash",
+                   events=[{"introduced": "5.0-1"}, {"last_affected": "5.1-6ubuntu1.1"}]),
+        SUPPORTED,
+    )
+    assert last_affected is not None
+    with knowledge() as session:
+        _insert(session, [last_affected])
+        session.commit()
+        fixed = find_affecting(session, JAMMY, "openssh", "1:8.9p1-3ubuntu0.6")
+        unfixed = find_affecting(session, JAMMY, "openssh", "1:8.9p1-3ubuntu0.9")
+        bounded = find_affecting(session, JAMMY, "bash", "5.1-6ubuntu1.1")
+
+    assert (fixed[0].introduced, fixed[0].fixed_version, fixed[0].last_affected) == (None, "1:8.9p1-3ubuntu0.10", None)
+    no_fix = next(item for item in unfixed if item.cve_id == "CVE-2026-1000")
+    assert (no_fix.introduced, no_fix.fixed_version, no_fix.last_affected) == ("1:8.9p1-3ubuntu0.8", None, None)
+    [item] = bounded
+    assert (item.introduced, item.fixed_version, item.last_affected) == ("5.0-1", None, "5.1-6ubuntu1.1")
+
+
 def test_known_exploited_vulnerabilities_come_first(knowledge: sessionmaker[Session]) -> None:
     with knowledge() as session:
         found = find_affecting(session, JAMMY, "openssh", "1:8.9p1-3ubuntu0.9")

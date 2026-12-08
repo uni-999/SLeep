@@ -41,7 +41,11 @@ def test_device_lifecycle(engine: Engine, capsys: pytest.CaptureFixture[str]) ->
     with Session(engine) as session:
         tokens = {record.token_hash: record for record in session.scalars(select(AgentTokenRecord))}
         device = session.scalar(select(DeviceRecord).where(DeviceRecord.external_id == "web-01"))
-    assert device is not None and (device.organization_id, device.role, device.status) == ("org-acme", "Веб", "offline")
+    assert device is not None and (device.organization_id, device.role, device.match_status) == (
+        "org-acme",
+        "Веб",
+        "no_inventory",
+    )
     assert tokens[hash_token(first)].revoked_at is not None
     assert tokens[hash_token(second)].revoked_at is None
 

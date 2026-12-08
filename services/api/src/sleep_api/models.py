@@ -6,9 +6,24 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstrai
 
 
 class DeviceStatus(StrEnum):
+    """Derived from last_seen_at on read, never stored (decision 10)."""
+
     ONLINE = "online"
-    DEGRADED = "degraded"
     OFFLINE = "offline"
+
+
+class MatchStatus(StrEnum):
+    """Outcome of the last CVE matching run of a device (decision 9).
+
+    Anything but OK means the findings may be stale or missing: the device
+    must not be shown as having no vulnerabilities.
+    """
+
+    OK = "ok"
+    NO_INVENTORY = "no_inventory"
+    UNSUPPORTED_OS = "unsupported_os"
+    KNOWLEDGE_BASE_NOT_READY = "knowledge_base_not_ready"
+    ERROR = "error"
 
 
 class Severity(StrEnum):
@@ -17,6 +32,8 @@ class Severity(StrEnum):
     MEDIUM = "medium"
     LOW = "low"
     INFO = "info"
+    # The knowledge base has neither a CVSS score nor a vendor severity.
+    UNKNOWN = "unknown"
 
 
 class EventType(StrEnum):
@@ -57,9 +74,9 @@ class CveFinding(BaseModel):
     installed_version: str
     fixed_version: str | None
     severity: Severity
-    cvss_score: float = Field(ge=0, le=10)
-    epss_probability: float = Field(ge=0, le=1)
-    exposure: str
+    cvss_score: float | None = Field(ge=0, le=10)
+    epss_probability: float | None = Field(ge=0, le=1)
+    exposure: str | None
     confidence: float = Field(ge=0, le=1)
     evidence: list[Evidence]
     recommended_action: str

@@ -70,6 +70,26 @@ python -m sleep_api.admin device revoke --org org-acme --id web-01
 
 In the Compose stack run them as `docker compose exec -T api python -m sleep_api.admin …`.
 
+## CVE matching
+
+`sleep_api.matcher` turns the latest snapshot of a device into `cve_findings`
+(`docs/cve-minimum.md`, 6.4): it maps the OS to an OSV ecosystem, checks that
+the knowledge base is loaded for it, looks up every source package in one
+batch through `sleep-vulndb`, and opens, refreshes, resolves (`resolved_at`)
+or reopens findings with their reason, confidence, evidence and
+recommendation. When it cannot answer (no snapshot, unsupported OS, knowledge
+base not ready, error) it leaves the findings alone and records why in
+`devices.match_status` and `match_detail`. Run it by hand for now:
+
+```bash
+python -m sleep_api.matcher once                                   # every device
+python -m sleep_api.matcher once --org org-demo --device prod-web-01
+```
+
+The API lists and counts only active (not resolved) findings. A device is
+`online` if its agent reported in the last 150 minutes
+(`SLEEP_DEVICE_OFFLINE_AFTER_MINUTES`).
+
 Every analyst-facing tenant route currently requires `X-Organization-ID`. This is a
 development boundary only; production authentication will derive the tenant and
 role from verified identity claims instead of trusting a client-provided header.

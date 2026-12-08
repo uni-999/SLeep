@@ -1,8 +1,9 @@
+import os
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
-from sqlalchemy import Select, case, func, select
+from sqlalchemy import ColumnElement, Select, case, func, select
 from sqlalchemy.orm import Session
 
 from .db_models import (
@@ -25,6 +26,25 @@ from .models import (
     Severity,
     SnapshotOutcome,
 )
+
+
+# The agent reports once an hour by default (docs/cve-minimum.md, 6.7). A
+# device is offline after missing two reports, with some slack.
+OFFLINE_AFTER = timedelta(minutes=int(os.getenv("SLEEP_DEVICE_OFFLINE_AFTER_MINUTES", "150")))
+
+
+def device_status(last_seen_at: datetime | None, now: datetime | None = None) -> DeviceStatus:
+    """online/offline from the last time the agent reported (decision 10)."""
+    if last_seen_at is None:
+        return DeviceStatus.OFFLINE
+    if last_seen_at.tzinfo is None:  # SQLite returns naive UTC timestamps
+        last_seen_at = last_seen_at.replace(tzinfo=UTC)
+    return DeviceStatus.ONLINE if (now or datetime.now(UTC)) - last_seen_at <= OFFLINE_AFTER else DeviceStatus.OFFLINE
+
+
+def active_finding() -> ColumnElement[bool]:
+    """Findings that still apply. Resolved ones are kept as history (decision 7)."""
+    return CveFindingRecord.resolved_at.is_(None)
 
 
 @dataclass(frozen=True)
@@ -70,8 +90,9 @@ class SqlRepository:
             .where(
                 CveFindingRecord.organization_id == organization_id,
                 CveFindingRecord.device_id == device.id,
+                active_finding(),
             )
-            .order_by(CveFindingRecord.cvss_score.desc(), CveFindingRecord.cve_id)
+            .order_by(CveFindingRecord.cvss_score.desc().nulls_last(), CveFindingRecord.cve_id)
         )
         if severity is not None:
             statement = statement.where(CveFindingRecord.severity == severity.value)
@@ -92,6 +113,7 @@ class SqlRepository:
                 CveFindingRecord.organization_id == organization_id,
                 CveFindingRecord.device_id == device.id,
                 CveFindingRecord.cve_id == cve_id,
+                active_finding(),
             )
         )
         return self._cve(record, device.external_id) if record else None
@@ -134,6 +156,7 @@ class SqlRepository:
                 CveFindingRecord.organization_id == organization_id,
                 CveFindingRecord.device_id == device.id,
                 CveFindingRecord.cve_id == cve_id,
+                active_finding(),
             )
         )
         if finding is None:
@@ -218,7 +241,6 @@ class SqlRepository:
 
         token.last_used_at = now
         device.last_seen_at = now
-        device.status = DeviceStatus.ONLINE.value
         device.platform = self._platform(snapshot)
         if snapshot.host.addresses:
             device.address = snapshot.host.addresses[0]
@@ -285,7 +307,7 @@ class SqlRepository:
                     case((CveFindingRecord.severity == Severity.CRITICAL.value, 1), else_=0)
                 ).label("critical_cve_count"),
             )
-            .where(CveFindingRecord.organization_id == organization_id)
+            .where(CveFindingRecord.organization_id == organization_id, active_finding())
             .group_by(CveFindingRecord.device_id)
             .subquery()
         )
@@ -308,7 +330,7 @@ class SqlRepository:
             platform=record.platform,
             role=record.role,
             address=record.address,
-            status=DeviceStatus(record.status),
+            status=device_status(record.last_seen_at),
             risk_score=record.risk_score,
             cve_count=int(cve_count),
             critical_cve_count=int(critical_cve_count),
