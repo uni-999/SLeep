@@ -73,6 +73,33 @@ def test_cve_counter_downgrade_restores_values(tmp_path: Path) -> None:
     assert tuple(counters) == (3, 2)
 
 
+def test_last_seen_downgrade_fills_devices_that_never_reported(tmp_path: Path) -> None:
+    database_url = f"sqlite+pysqlite:///{tmp_path / 'last-seen.db'}"
+    run_alembic(database_url, "upgrade", "head")
+
+    engine = create_engine(database_url)
+    with engine.begin() as connection:
+        connection.execute(
+            text("INSERT INTO organizations (id, name, created_at) VALUES ('org-a', 'A', CURRENT_TIMESTAMP)")
+        )
+        connection.execute(
+            text(
+                "INSERT INTO devices (id, organization_id, external_id, name, platform, role, address,"
+                " status, risk_score, last_seen_at, created_at, updated_at)"
+                " VALUES ('device-1', 'org-a', 'web-01', 'web-01', '', '', '',"
+                " 'offline', 0, NULL, '2026-12-01 10:00:00', CURRENT_TIMESTAMP)"
+            )
+        )
+    engine.dispose()
+
+    run_alembic(database_url, "downgrade", "20261011_0004")
+
+    with engine.connect() as connection:
+        last_seen = connection.execute(text("SELECT last_seen_at FROM devices WHERE id = 'device-1'")).scalar_one()
+    engine.dispose()
+    assert str(last_seen).startswith("2026-12-01 10:00:00")
+
+
 @pytest.mark.postgres
 def test_migration_chain_on_postgres() -> None:
     database_url = os.getenv("SLEEP_TEST_DATABASE_URL")

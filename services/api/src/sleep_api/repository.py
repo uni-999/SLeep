@@ -1,20 +1,39 @@
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import uuid4
 
 from sqlalchemy import Select, case, func, select
 from sqlalchemy.orm import Session
 
-from .db_models import CveFindingRecord, DeviceRecord, ProbeJobRecord, SecurityEventRecord
+from .db_models import (
+    AgentTokenRecord,
+    CveFindingRecord,
+    DeviceRecord,
+    InventorySnapshotRecord,
+    ProbeJobRecord,
+    SecurityEventRecord,
+)
 from .models import (
     CveFinding,
     Device,
     DeviceStatus,
     EventType,
     Evidence,
+    InventorySnapshot,
     ProbeJob,
     SecurityEvent,
     Severity,
+    SnapshotOutcome,
 )
+
+
+@dataclass(frozen=True)
+class AgentIdentity:
+    """Who sent an agent request, as established by its token."""
+
+    token_id: str
+    organization_id: str
+    device_id: str
 
 
 class SqlRepository:
@@ -141,6 +160,107 @@ class SqlRepository:
             status=record.status,
             created_at=record.created_at,
         )
+
+    def authenticate_agent(self, token_hash: str) -> AgentIdentity | None:
+        """Find the device of an active token. Unknown or revoked → None.
+
+        Ends its transaction before returning: the caller reads the request
+        body next, and a slow upload must not hold a pooled connection
+        "idle in transaction" (ingest_snapshot re-checks the token).
+        """
+        try:
+            token = self.session.scalar(
+                select(AgentTokenRecord).where(
+                    AgentTokenRecord.token_hash == token_hash,
+                    AgentTokenRecord.revoked_at.is_(None),
+                )
+            )
+            if token is None:
+                return None
+            return AgentIdentity(token_id=token.id, organization_id=token.organization_id, device_id=token.device_id)
+        finally:
+            self.session.rollback()
+
+    def ingest_snapshot(
+        self,
+        agent: AgentIdentity,
+        snapshot: InventorySnapshot,
+        content_hash: str,
+    ) -> SnapshotOutcome | None:
+        """Store an inventory snapshot of the agent's own device.
+
+        A snapshot equal to the latest one only refreshes ``last_seen_at``.
+        Content seen before but not latest (a package was upgraded and then
+        downgraded back) makes that stored snapshot the latest again instead
+        of duplicating it. Matching happens later, in the matcher process
+        (decision 3). Returns None if the token was revoked meanwhile.
+        """
+        now = datetime.now(UTC)
+        # Lock the device row: concurrent snapshots of one device are applied
+        # one after another (a no-op on SQLite, which locks the whole database).
+        device = self.session.scalar(
+            select(DeviceRecord)
+            .where(
+                DeviceRecord.organization_id == agent.organization_id,
+                DeviceRecord.id == agent.device_id,
+            )
+            .with_for_update()
+        )
+        token = self.session.scalar(
+            select(AgentTokenRecord).where(
+                AgentTokenRecord.id == agent.token_id,
+                AgentTokenRecord.revoked_at.is_(None),
+            )
+        )
+        if device is None or token is None:
+            self.session.rollback()
+            return None
+
+        token.last_used_at = now
+        device.last_seen_at = now
+        device.status = DeviceStatus.ONLINE.value
+        device.platform = self._platform(snapshot)
+        if snapshot.host.addresses:
+            device.address = snapshot.host.addresses[0]
+
+        snapshots = select(InventorySnapshotRecord).where(
+            InventorySnapshotRecord.organization_id == agent.organization_id,
+            InventorySnapshotRecord.device_id == agent.device_id,
+        )
+        latest = self.session.scalar(
+            snapshots.order_by(InventorySnapshotRecord.created_at.desc(), InventorySnapshotRecord.id).limit(1)
+        )
+        if latest is not None and latest.content_hash == content_hash:
+            self.session.commit()
+            return SnapshotOutcome.UNCHANGED
+
+        inventory = snapshot.model_dump(mode="json")
+        seen_before = self.session.scalar(snapshots.where(InventorySnapshotRecord.content_hash == content_hash))
+        if seen_before is not None:
+            seen_before.inventory = inventory
+            seen_before.collected_at = snapshot.collected_at
+            seen_before.created_at = now
+        else:
+            self.session.add(
+                InventorySnapshotRecord(
+                    organization_id=agent.organization_id,
+                    device_id=agent.device_id,
+                    content_hash=content_hash,
+                    schema_version=snapshot.schema_version,
+                    inventory=inventory,
+                    collected_at=snapshot.collected_at,
+                    created_at=now,
+                )
+            )
+        self.session.commit()
+        return SnapshotOutcome.ACCEPTED
+
+    @staticmethod
+    def _platform(snapshot: InventorySnapshot) -> str:
+        os = snapshot.os
+        if os.pretty_name:
+            return os.pretty_name
+        return " ".join(part for part in (os.id, os.version_id) if part)
 
     def _device_record(self, organization_id: str, device_id: str) -> DeviceRecord | None:
         return self.session.scalar(

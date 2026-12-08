@@ -38,24 +38,31 @@ SLeep — учебный проект для выпускной квалифик
   инцидентов не начинаем, пока этап не закрыт по критериям раздела 1 этого
   документа. Задачи вне границы этапа (раздел 2) откладываются.
 - **API** хранит данные в PostgreSQL: SQLAlchemy, Alembic (миграции
-  `0001`–`0004`), seed демо-данных по флагу, `/ready`, тесты на изоляцию
+  `0001`–`0005`), seed демо-данных по флагу, `/ready`, тесты на изоляцию
   организаций. Ветка `feature/postgres-persistence` влита в `main` (PR #1).
+- **Приём снимков** (шаг 1 раздела CVE) готов: контракт снимка версии 1
+  (`InventorySnapshot` в `models.py`), токены устройств (`agent_tokens`,
+  хранится SHA-256), `POST /v1/agent/snapshots` с gzip и лимитами, команда
+  `python -m sleep_api.admin` (организации, устройства, токены). Приём только
+  записывает снимок; сопоставления с базой знаний ещё нет.
 - **Доступ к сайту** закрыт HTTP basic auth в Caddy (локально
   `analyst` / `sleep-local`) — временно, до настоящей аутентификации.
+  Исключение — ровно `POST /api/v1/agent/snapshots`: его защищает токен
+  устройства.
 - **База знаний об уязвимостях** (`services/vulndb`) — готова: отдельный
   сервис загружает OSV (Debian, Ubuntu), EPSS и CISA KEV в схему PostgreSQL
   `vulndb` (своя история Alembic), обновляет их по расписанию и умеет отвечать,
   какие CVE затрагивают версию пакета (`sleep-vulndb lookup`). Работает под
   отдельной ролью БД `sleep_vulndb`; ревью закрыто, оставшиеся улучшения —
   в разделе 9 `docs/vulnerability-database.md`.
-- **Seed** содержит вручную написанную CVE-находку (severity `critical` при
-  CVSS 8.1 — по шкале это `high`) и снимок с бинарным именем пакета
-  `openssh-server`, который база знаний не сопоставит: она ищет по исходному
-  имени (`openssh`). Исправляется на этапе 1 раздела CVE.
+- **Seed** содержит снимок `prod-web-01` в формате версии 1 с исходными
+  именами пакетов (`openssh 1:8.9p1-3ubuntu0.7`, уязвим к CVE-2024-6387) и
+  ни одной CVE-находки: их создаст сопоставление (шаг 2). Тестам находка
+  нужна — её добавляет фикстура `api` в `tests/conftest.py`.
 - **Агент на Go** (`agent/`) — не начат: в репозитории только пустые каталоги.
 - **Обработка данных** — сопоставление инвентаризации с базой знаний (создание
-  `cve_findings`), кластеризация событий, расчёт риска и план исправлений не
-  начаты.
+  `cve_findings`, шаг 2), кластеризация событий, расчёт риска и план
+  исправлений не начаты.
 - **Расследование инцидентов** — специфицировано, не реализовано.
 - **Веб-интерфейс** не обращается к API: данные захардкожены в
   `apps/web/app/page.tsx`.
@@ -74,14 +81,16 @@ apps/web/              Интерфейс аналитика: React 19, TypeScri
   src/main.tsx         Точка входа Vite
 services/api/          FastAPI
   src/sleep_api/
-    main.py            Маршруты и зависимости
-    models.py          Pydantic-модели — контракт API
+    main.py            Маршруты и зависимости (в т.ч. приём снимков агента)
+    models.py          Pydantic-модели — контракт API и снимок агента версии 1
+    agent.py           Токены агента, хеш содержимого снимка, чтение тела с лимитом и gzip
+    admin.py           Команда администрирования: org create, device create/token/revoke
     db_models.py       SQLAlchemy-модели
     repository.py      Доступ к данным (SqlRepository)
     database.py        Engine и сессии
     seed.py            Демо-данные
   migrations/          Alembic
-  tests/               pytest
+  tests/               pytest; conftest.py — фикстура api, support.py — общие помощники
 services/vulndb/       Обновление базы знаний об уязвимостях (единственный сервис с выходом в интернет)
   src/sleep_vulndb/
     cli.py             Команды run, sync, status, lookup, health
@@ -95,7 +104,7 @@ services/vulndb/       Обновление базы знаний об уязв�
     db_models.py       Таблицы схемы vulndb
   migrations/          Alembic, версия в vulndb.alembic_version
   tests/               pytest; источники подменяются фейковым HTTP
-deploy/Caddyfile       Единая точка входа: / → web, /api/* → api
+deploy/Caddyfile       Единая точка входа: / → web, /api/* → api; POST /api/v1/agent/snapshots — без basic_auth
 deploy/postgres/vulndb-role.sql  Роль sleep_vulndb: владеет только схемой vulndb
 compose.yaml           gateway (Caddy), web (nginx), api, vulndb, vulndb-init (создаёт роль), postgres
 compose.dev.yaml       Только для разработки: PostgreSQL на 127.0.0.1:5432
@@ -120,7 +129,7 @@ API (из `services/api`, нужен Python 3.12+):
 
 ```bash
 python -m venv .venv && . .venv/bin/activate
-pip install -e '.[dev]'
+pip install -e '.[dev]'           # ставит и sleep-vulndb из ../vulndb (не из PyPI)
 pytest                             # unit-тесты и проверка миграций на SQLite
 uvicorn sleep_api.main:app --reload
 ```
@@ -133,6 +142,11 @@ export SLEEP_DATABASE_URL='postgresql+psycopg://sleep:sleep@localhost:5432/sleep
 alembic upgrade head
 python -m sleep_api.seed
 alembic revision -m "описание"     # новая миграция, имя файла — см. ниже
+python -m sleep_api.admin org create --id org-acme --name "ACME"
+python -m sleep_api.admin device create --org org-acme --id web-01   # печатает токен агента (один раз)
+python -m sleep_api.admin device token --org org-demo --id prod-web-01  # новый токен, прежний отзывается
+python -m sleep_api.admin device revoke --org org-demo --id prod-web-01
+docker compose exec -T api python -m sleep_api.admin …              # то же в запущенном стеке
 SLEEP_TEST_DATABASE_URL='postgresql+psycopg://…/test_db' pytest   # тест миграций на PostgreSQL
 ```
 
@@ -180,7 +194,10 @@ pnpm format     # oxfmt
 - `stack` — после `api`, `vulndb` и `web`: собирает весь `docker compose` с
   демо-данными и `SLEEP_VULNDB_SOURCES=none` (без внешних источников), ждёт
   `healthy` и проверяет через шлюз, что без логина отвечает `401`, а с логином
-  открываются интерфейс, `/api/health`, `/api/ready` и устройства; затем
+  открываются интерфейс, `/api/health`, `/api/ready` и устройства; что
+  `POST /api/v1/agent/snapshots` без токена получает `401` от API (не от
+  `basic_auth`), соседние пути закрыты, а с токеном из `sleep_api.admin`
+  снимок принимается (`202`, повтор — `200`, gzip); затем
   проверяет `sleep-vulndb status` и `health` внутри контейнера и что роль
   `sleep_vulndb` — не суперпользователь, владеет схемой `vulndb` и не читает
   таблицы API.
@@ -216,6 +233,9 @@ workflow `Test` используется в `publish.yml` — переимено
    на этом заголовке логику прав; в будущем организация и роль будут браться из
    проверенного токена. Пока её нет, весь сайт (включая `/api`) должен оставаться
    за `basic_auth` в `deploy/Caddyfile` — не убирай и не ослабляй его.
+   Единственное исключение — эндпоинты агента, перечисленные в `Caddyfile`
+   поимённо (сейчас только `POST /api/v1/agent/snapshots`), без шаблонов вида
+   `/api/v1/agent/*`.
 3. **Никакого удалённого управления хостами.** Платформа отправляет агенту
    только декларативные задания из разрешённого списка (сейчас `probe = "safe"`),
    никогда — произвольные команды.
@@ -244,6 +264,11 @@ workflow `Test` используется в `publish.yml` — переимено
     касаются, и наоборот. Обновление источника атомарно: данные, курсор и
     запись журнала фиксируются одной транзакцией. Сетевые запросы к
     источникам выполняются до её начала, а не внутри.
+11. **Агент аутентифицируется токеном устройства.** Организация и устройство
+    берутся только из токена; эндпоинты агента не читают `X-Organization-ID`.
+    В БД хранится SHA-256 токена, сам токен показывается один раз. У
+    устройства не больше одного активного токена. Токен проверяется до чтения
+    тела запроса.
 
 ## Соглашения по коду
 
@@ -256,6 +281,12 @@ workflow `Test` используется в `publish.yml` — переимено
   репозитории.
 - Зависимости FastAPI оформляются через `Annotated[..., Depends(...)]`, как в
   `main.py`.
+- База знаний об уязвимостях читается из API только через пакет
+  `sleep-vulndb` (`services/vulndb`, функции чтения `lookup` и модели
+  `db_models`), а не копией его кода. Пакет подключён ссылкой на каталог, не
+  из PyPI. Поэтому образ API собирается из корня репозитория: новый файл,
+  который копирует `services/api/Dockerfile`, нужно разрешить в
+  `services/api/Dockerfile.dockerignore`.
 - Ограничения домена (допустимые статусы, диапазоны) дублируются в БД через
   `CheckConstraint` — так сделано для существующих таблиц.
 
@@ -269,8 +300,9 @@ workflow `Test` используется в `publish.yml` — переимено
 
 ### Тесты
 
-- Тест API поднимает SQLite в памяти с `PRAGMA foreign_keys=ON` и seed
-  (фикстура `api` в `tests/test_api.py`).
+- Тест API поднимает SQLite в памяти с `PRAGMA foreign_keys=ON`, seed и одной
+  тестовой находкой (фикстура `api` в `tests/conftest.py`; база —
+  `support.memory_engine()`).
 - Тесты `vulndb` не ходят в интернет: фикстура `feeds` (`tests/conftest.py`)
   отдаёт фейковые ответы OSV, EPSS и KEV через `httpx.MockTransport`. На SQLite
   схема `vulndb` снимается через `schema_translate_map`.
@@ -317,11 +349,10 @@ workflow `Test` используется в `publish.yml` — переимено
 
 ## Ближайшие задачи
 
-Этап «Раздел CVE» (`docs/cve-minimum.md`, раздел 7) — по порядку:
+Этап «Раздел CVE» (`docs/cve-minimum.md`, раздел 7) — по порядку (этапы 0 и
+1 закрыты):
 
-0. `vulndb`: сделать пакет библиотекой для API (ошибка инкрементальной
-   синхронизации, проверка правдоподобия и `find_affecting_many` — готовы).
-1. Контракт снимка версии 1, токены устройств, `POST /v1/agent/snapshots`,
+1. ✅ Контракт снимка версии 1, токены устройств, `POST /v1/agent/snapshots`,
    маршрут агента в Caddy, исправленный seed.
 2. Сопоставление снимка с базой знаний → `cve_findings` (upsert и закрытие,
    доказательства, `match_status`).

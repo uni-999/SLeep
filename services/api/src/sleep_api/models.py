@@ -1,7 +1,8 @@
 from datetime import datetime
 from enum import StrEnum
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
 
 
 class DeviceStatus(StrEnum):
@@ -37,7 +38,8 @@ class Device(BaseModel):
     risk_score: int = Field(ge=0, le=100)
     cve_count: int = Field(ge=0)
     critical_cve_count: int = Field(ge=0)
-    last_seen_at: datetime
+    # None until the agent has sent its first snapshot.
+    last_seen_at: datetime | None
 
 
 class Evidence(BaseModel):
@@ -93,3 +95,72 @@ class ProbeJob(BaseModel):
     probe: str
     status: str
     created_at: datetime
+
+
+# Inventory snapshot sent by the agent (docs/cve-minimum.md, 6.1).
+#
+# Limits protect the API and the matcher from oversized input; the request
+# body itself is capped separately (MAX_SNAPSHOT_BYTES). Version syntax is not
+# checked here: the matcher skips versions dpkg would reject and counts them.
+
+MAX_SNAPSHOT_BYTES = 10 * 1024 * 1024
+MAX_SNAPSHOT_PACKAGES = 20_000
+MAX_SNAPSHOT_ADDRESSES = 64
+
+SnapshotText = Annotated[str, StringConstraints(min_length=1, max_length=255)]
+OptionalSnapshotText = Annotated[str, StringConstraints(max_length=255)] | None
+
+
+class SnapshotModel(BaseModel):
+    # Unknown fields are rejected rather than dropped: a new field means a new
+    # schema_version, so an agent never sends data the server silently loses.
+    model_config = ConfigDict(extra="forbid")
+
+
+class SnapshotHost(SnapshotModel):
+    hostname: SnapshotText
+    machine_id: OptionalSnapshotText = None
+    addresses: list[SnapshotText] = Field(default_factory=list, max_length=MAX_SNAPSHOT_ADDRESSES)
+
+
+class SnapshotOs(SnapshotModel):
+    """Fields of /etc/os-release plus the kernel and architecture.
+
+    The cloud maps them to an OSV ecosystem (decision 2), so only ``id`` is
+    required: Debian testing, for example, has no VERSION_ID.
+    """
+
+    id: SnapshotText
+    version_id: OptionalSnapshotText = None
+    version_codename: OptionalSnapshotText = None
+    pretty_name: OptionalSnapshotText = None
+    kernel: OptionalSnapshotText = None
+    arch: OptionalSnapshotText = None
+
+
+class SnapshotPackage(SnapshotModel):
+    """One installed dpkg package with its source package (decision 1)."""
+
+    name: SnapshotText
+    version: SnapshotText
+    source_name: SnapshotText
+    source_version: SnapshotText
+    arch: SnapshotText
+
+
+class InventorySnapshot(SnapshotModel):
+    schema_version: Literal[1]
+    agent_version: SnapshotText
+    collected_at: AwareDatetime
+    host: SnapshotHost
+    os: SnapshotOs
+    packages: list[SnapshotPackage] = Field(max_length=MAX_SNAPSHOT_PACKAGES)
+
+
+class SnapshotOutcome(StrEnum):
+    ACCEPTED = "accepted"
+    UNCHANGED = "unchanged"
+
+
+class SnapshotReceipt(BaseModel):
+    snapshot: SnapshotOutcome

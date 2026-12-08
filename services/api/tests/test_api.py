@@ -3,12 +3,11 @@ from datetime import UTC, datetime
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event, func, select
+from sqlalchemy import create_engine, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
-from sqlalchemy.pool import StaticPool
 
-from sleep_api.database import Base, get_session
+from sleep_api.database import get_session
 from sleep_api.db_models import (
     CveFindingRecord,
     DeviceRecord,
@@ -16,39 +15,12 @@ from sleep_api.db_models import (
     OrganizationRecord,
     ProbeJobRecord,
 )
+from sleep_api.admin import create_device
+from sleep_api.agent import snapshot_content_hash
 from sleep_api.main import app
+from sleep_api.models import InventorySnapshot
 from sleep_api.seed import seed_demo
-
-
-@pytest.fixture
-def api() -> Iterator[tuple[TestClient, sessionmaker[Session]]]:
-    engine = create_engine(
-        "sqlite+pysqlite:///:memory:",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-
-    @event.listens_for(engine, "connect")
-    def enable_foreign_keys(dbapi_connection: object, _connection_record: object) -> None:
-        cursor = dbapi_connection.cursor()  # type: ignore[attr-defined]
-        cursor.execute("PRAGMA foreign_keys=ON")
-        cursor.close()
-
-    testing_sessions = sessionmaker(bind=engine, expire_on_commit=False)
-    Base.metadata.create_all(engine)
-    with testing_sessions() as session:
-        seed_demo(session)
-
-    def override_session() -> Iterator[Session]:
-        with testing_sessions() as session:
-            yield session
-
-    app.dependency_overrides[get_session] = override_session
-    with TestClient(app) as client:
-        yield client, testing_sessions
-    app.dependency_overrides.clear()
-    Base.metadata.drop_all(engine)
-    engine.dispose()
+from support import add_finding, memory_engine
 
 
 def test_health_is_public(api: tuple[TestClient, sessionmaker[Session]]) -> None:
@@ -215,28 +187,6 @@ DEMO_HEADERS = {"X-Organization-ID": "org-demo"}
 OTHER_HEADERS = {"X-Organization-ID": "org-other"}
 
 
-def add_finding(session: Session, device: DeviceRecord, cve_id: str, severity: str) -> None:
-    session.add(
-        CveFindingRecord(
-            organization_id=device.organization_id,
-            device_id=device.id,
-            cve_id=cve_id,
-            title="Test finding",
-            component="test-component",
-            installed_version="1.0",
-            fixed_version="1.1",
-            severity=severity,
-            cvss_score=5.0,
-            epss_probability=0.1,
-            exposure="Internal",
-            confidence=0.9,
-            evidence=[],
-            recommended_action="Update the component.",
-            detected_at=device.last_seen_at,
-        )
-    )
-
-
 @pytest.mark.parametrize(
     "path",
     [
@@ -313,8 +263,8 @@ def test_unknown_resources_return_404(
 @pytest.mark.parametrize(
     ("query", "expected_status", "expected_ids"),
     [
-        ("severity=critical", 200, ["CVE-2024-6387"]),
-        ("severity=low", 200, []),
+        ("severity=high", 200, ["CVE-2024-6387"]),
+        ("severity=critical", 200, []),
         ("severity=urgent", 422, None),
     ],
 )
@@ -362,7 +312,7 @@ def test_device_cve_counters_are_derived_from_findings(
         assert response.status_code == 200
         return {item["id"]: (item["cve_count"], item["critical_cve_count"]) for item in response.json()}
 
-    assert counters() == {"prod-web-01": (1, 1), "finance-db-01": (0, 0)}
+    assert counters() == {"prod-web-01": (1, 0), "finance-db-01": (0, 0)}
 
     with testing_sessions() as session:
         web = session.scalar(select(DeviceRecord).where(DeviceRecord.external_id == "prod-web-01"))
@@ -373,16 +323,43 @@ def test_device_cve_counters_are_derived_from_findings(
         add_finding(session, database, "CVE-2026-0003", "critical")
         session.commit()
 
-    assert counters() == {"prod-web-01": (2, 1), "finance-db-01": (1, 1)}
+    assert counters() == {"prod-web-01": (2, 0), "finance-db-01": (1, 1)}
     single = client.get("/v1/devices/finance-db-01", headers=DEMO_HEADERS).json()
     assert (single["cve_count"], single["critical_cve_count"]) == (1, 1)
 
 
-def test_seed_is_idempotent(api: tuple[TestClient, sessionmaker[Session]]) -> None:
-    _, testing_sessions = api
-    with testing_sessions() as session:
+def test_seed_is_idempotent_and_writes_no_findings() -> None:
+    engine = memory_engine()
+    with Session(engine) as session:
+        assert seed_demo(session) is True
         assert seed_demo(session) is False
         assert session.scalar(select(func.count()).select_from(OrganizationRecord)) == 1
         assert session.scalar(select(func.count()).select_from(DeviceRecord)) == 2
-        assert session.scalar(select(func.count()).select_from(CveFindingRecord)) == 1
+        # Findings come from matching the snapshot, never from the seed.
+        assert session.scalar(select(func.count()).select_from(CveFindingRecord)) == 0
         assert session.scalar(select(func.count()).select_from(InventorySnapshotRecord)) == 1
+    engine.dispose()
+
+
+def test_seed_snapshot_uses_the_agent_format() -> None:
+    engine = memory_engine()
+    with Session(engine) as session:
+        seed_demo(session)
+        snapshot = session.scalar(select(InventorySnapshotRecord))
+        assert snapshot is not None
+        stored = InventorySnapshot.model_validate(snapshot.inventory)
+        assert snapshot.content_hash == snapshot_content_hash(stored)
+        sources = {(package.source_name, package.source_version) for package in stored.packages}
+        assert ("openssh", "1:8.9p1-3ubuntu0.7") in sources
+    engine.dispose()
+
+
+def test_device_that_never_reported_has_no_last_seen(
+    api: tuple[TestClient, sessionmaker[Session]],
+) -> None:
+    client, testing_sessions = api
+    with testing_sessions() as session:
+        create_device(session, "org-demo", "new-host-01")
+    response = client.get("/v1/devices/new-host-01", headers=DEMO_HEADERS)
+    assert response.status_code == 200
+    assert response.json()["last_seen_at"] is None

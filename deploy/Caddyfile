@@ -1,19 +1,41 @@
 {$APP_HOST:http://localhost} {
     encode zstd gzip
 
-    # Temporary access boundary until the API has real authentication.
-    # The API still trusts X-Organization-ID, so the whole site, including
-    # /api, must stay closed to anonymous clients.
-    basic_auth {
-        {$BASIC_AUTH_USER} {$BASIC_AUTH_HASH}
+    # Agents send inventory snapshots with their device token
+    # (docs/cve-minimum.md, 6.2). This exact method and path is the only one
+    # outside basic_auth: the API authenticates it by the token and takes the
+    # organization from it, never from X-Organization-ID. New agent endpoints
+    # are added here one by one, not by a wildcard.
+    @agent_snapshots {
+        method POST
+        path /api/v1/agent/snapshots
     }
-
-    handle_path /api/* {
+    handle @agent_snapshots {
+        # The same limit as the API (MAX_SNAPSHOT_BYTES = 10 MiB), which also
+        # applies it after gunzip. "MiB", not "MB": Caddy reads 10MB as
+        # 10 000 000 bytes.
+        request_body {
+            max_size 10MiB
+        }
+        uri strip_prefix /api
         reverse_proxy api:8000
     }
 
     handle {
-        reverse_proxy web:80
+        # Temporary access boundary until the API has real authentication.
+        # The analyst API still trusts X-Organization-ID, so everything else,
+        # including /api, must stay closed to anonymous clients.
+        basic_auth {
+            {$BASIC_AUTH_USER} {$BASIC_AUTH_HASH}
+        }
+
+        handle_path /api/* {
+            reverse_proxy api:8000
+        }
+
+        handle {
+            reverse_proxy web:80
+        }
     }
 
     header {

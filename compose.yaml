@@ -42,7 +42,10 @@ services:
 
   api:
     build:
-      context: ./services/api
+      # The repository root: the image also installs the sleep-vulndb package
+      # from services/vulndb (see services/api/Dockerfile).
+      context: .
+      dockerfile: services/api/Dockerfile
     restart: unless-stopped
     environment:
       SLEEP_ROOT_PATH: /api
