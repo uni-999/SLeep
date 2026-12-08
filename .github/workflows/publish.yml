@@ -46,14 +46,16 @@ jobs:
           short_sha=$(echo "$REVISION" | cut -c1-12)
 
           for service in api vulndb web; do
+            # The API is built from the repository root: it also needs services/vulndb.
             case "$service" in
-              api) context=services/api ;;
-              vulndb) context=services/vulndb ;;
-              web) context=apps/web ;;
+              api) context=. dockerfile=services/api/Dockerfile ;;
+              vulndb) context=services/vulndb dockerfile=services/vulndb/Dockerfile ;;
+              web) context=apps/web dockerfile=apps/web/Dockerfile ;;
             esac
             image="ghcr.io/$owner/sleep-$service"
 
             docker build \
+              --file "$dockerfile" \
               --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
               --label "org.opencontainers.image.revision=$REVISION" \
               --tag "$image:$short_sha" \

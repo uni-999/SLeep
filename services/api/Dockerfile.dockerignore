@@ -1,0 +1,16 @@
+# The API image is built with the repository root as its context (see the
+# Dockerfile). Send only what the Dockerfile copies: everything else in the
+# repository (the web app, node_modules, .git, local .env and virtualenvs)
+# stays out of the build.
+*
+!services/api/pyproject.toml
+!services/api/README.md
+!services/api/alembic.ini
+!services/api/docker-entrypoint.sh
+!services/api/src
+!services/api/migrations
+!services/vulndb/pyproject.toml
+!services/vulndb/README.md
+!services/vulndb/src
+**/__pycache__
+**/*.pyc

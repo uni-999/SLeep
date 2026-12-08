@@ -3,18 +3,57 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .agent import snapshot_content_hash
 from .database import SessionLocal
 from .db_models import (
-    CveFindingRecord,
     DeviceRecord,
     InventorySnapshotRecord,
     OrganizationRecord,
     SecurityEventRecord,
     UserRecord,
 )
+from .models import InventorySnapshot
 
 
 DEMO_ORGANIZATION_ID = "org-demo"
+
+
+def demo_snapshot(collected_at: datetime) -> InventorySnapshot:
+    """Snapshot of prod-web-01 in the agent's format (schema version 1).
+
+    Ubuntu 22.04 packages with their source packages: matching uses the source
+    name and version (openssh, not openssh-server). openssh 1:8.9p1-3ubuntu0.7
+    is affected by CVE-2024-6387 (fixed in 1:8.9p1-3ubuntu0.10).
+    """
+    packages = [
+        ("openssh-server", "1:8.9p1-3ubuntu0.7", "openssh", "1:8.9p1-3ubuntu0.7", "amd64"),
+        ("openssh-client", "1:8.9p1-3ubuntu0.7", "openssh", "1:8.9p1-3ubuntu0.7", "amd64"),
+        ("openssh-sftp-server", "1:8.9p1-3ubuntu0.7", "openssh", "1:8.9p1-3ubuntu0.7", "amd64"),
+        ("libssl3", "3.0.2-0ubuntu1.15", "openssl", "3.0.2-0ubuntu1.15", "amd64"),
+        ("openssl", "3.0.2-0ubuntu1.15", "openssl", "3.0.2-0ubuntu1.15", "amd64"),
+        ("bash", "5.1-6ubuntu1.1", "bash", "5.1-6ubuntu1.1", "amd64"),
+        ("tzdata", "2024a-0ubuntu0.22.04", "tzdata", "2024a-0ubuntu0.22.04", "all"),
+    ]
+    return InventorySnapshot.model_validate(
+        {
+            "schema_version": 1,
+            "agent_version": "0.1.0",
+            "collected_at": collected_at,
+            "host": {"hostname": "prod-web-01", "machine_id": None, "addresses": ["10.24.3.18"]},
+            "os": {
+                "id": "ubuntu",
+                "version_id": "22.04",
+                "version_codename": "jammy",
+                "pretty_name": "Ubuntu 22.04.4 LTS",
+                "kernel": "5.15.0-105-generic",
+                "arch": "amd64",
+            },
+            "packages": [
+                {"name": name, "version": version, "source_name": source, "source_version": source_version, "arch": arch}
+                for name, version, source, source_version, arch in packages
+            ],
+        }
+    )
 
 
 def seed_demo(session: Session) -> bool:
@@ -33,11 +72,11 @@ def seed_demo(session: Session) -> bool:
         organization_id=DEMO_ORGANIZATION_ID,
         external_id="prod-web-01",
         name="prod-web-01",
-        platform="Ubuntu 22.04",
+        platform="Ubuntu 22.04.4 LTS",
         role="Веб-приложение",
         address="10.24.3.18",
         status="online",
-        risk_score=78,
+        risk_score=0,
         last_seen_at=now - timedelta(seconds=18),
     )
     database_device = DeviceRecord(
@@ -48,7 +87,7 @@ def seed_demo(session: Session) -> bool:
         role="База данных",
         address="10.24.8.4",
         status="online",
-        risk_score=41,
+        risk_score=0,
         last_seen_at=now - timedelta(seconds=31),
     )
     session.add(organization)
@@ -56,43 +95,20 @@ def seed_demo(session: Session) -> bool:
     session.add_all([user, web_device, database_device])
     session.flush()
 
+    snapshot = demo_snapshot(collected_at=now - timedelta(minutes=24))
     session.add(
         InventorySnapshotRecord(
             organization_id=DEMO_ORGANIZATION_ID,
             device_id=web_device.id,
-            content_hash="c7b497451810c03f0eef7e3d762f84327b147fa2f873b3d4b02419944245d03b",
-            schema_version=1,
-            inventory={
-                "packages": [{"name": "openssh-server", "version": "1:8.9p1-3ubuntu0.7"}],
-                "ports": [{"protocol": "tcp", "port": 22, "process": "sshd"}],
-            },
-            collected_at=now - timedelta(minutes=24),
+            content_hash=snapshot_content_hash(snapshot),
+            schema_version=snapshot.schema_version,
+            inventory=snapshot.model_dump(mode="json"),
+            collected_at=snapshot.collected_at,
+            created_at=snapshot.collected_at,
         )
     )
-    session.add(
-        CveFindingRecord(
-            organization_id=DEMO_ORGANIZATION_ID,
-            device_id=web_device.id,
-            cve_id="CVE-2024-6387",
-            title="Race condition в OpenSSH server",
-            component="openssh-server",
-            installed_version="1:8.9p1-3ubuntu0.7",
-            fixed_version="1:8.9p1-3ubuntu0.10",
-            severity="critical",
-            cvss_score=8.1,
-            epss_probability=0.0094,
-            exposure="Доступен из внешнего сегмента",
-            confidence=0.96,
-            evidence=[
-                {"kind": "process", "summary": "sshd запущен от root", "source": "agent"},
-                {"kind": "network", "summary": "TCP/22 доступен через edge-firewall", "source": "cloud-probe"},
-                {"kind": "package", "summary": "Версия пакета ниже исправленной", "source": "inventory"},
-            ],
-            recommended_action="Обновить openssh-server и перезапустить sshd в согласованное окно.",
-            detected_at=now - timedelta(days=2),
-            updated_at=now - timedelta(minutes=24),
-        )
-    )
+    # No CVE findings here: they are created by matching the snapshot against
+    # the vulnerability knowledge base (docs/cve-minimum.md, step 2).
     session.add(
         SecurityEventRecord(
             organization_id=DEMO_ORGANIZATION_ID,

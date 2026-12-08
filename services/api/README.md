@@ -18,7 +18,7 @@ Then run the API on the host:
 ```bash
 python -m venv .venv
 . .venv/bin/activate
-pip install -e '.[dev]'
+pip install -e '.[dev]'           # also installs sleep-vulndb from ../vulndb
 export SLEEP_DATABASE_URL='postgresql+psycopg://sleep:sleep@localhost:5432/sleep'
 alembic upgrade head
 python -m sleep_api.seed
@@ -32,7 +32,45 @@ so reserved URL characters are safe in generated passwords. A manually supplied
 `SLEEP_DATABASE_URL` must still be a valid, percent-encoded URL. Disabling the
 seed does not remove demo records that were created previously.
 
-Every tenant-owned route currently requires `X-Organization-ID`. This is a
+The API reads the global vulnerability knowledge base (schema `vulndb`) through
+the `sleep-vulndb` package from `services/vulndb`, so the version comparison and
+lookup code exist in one place. `pyproject.toml` refers to that directory
+(`sleep-vulndb @ {root:parent:uri}/vulndb`), so pip never looks the package up
+on PyPI. It is installed as a regular, not editable, package: after changing
+code in `services/vulndb`, run `pip install -e ../vulndb` to work on both at
+once. For the same reason the Docker image is built from the repository root:
+
+```bash
+docker build -f services/api/Dockerfile .    # what compose.yaml does
+```
+
+## Agent snapshots
+
+Agents send inventory snapshots to `POST /v1/agent/snapshots` (behind the
+gateway: `/api/v1/agent/snapshots`) with `Authorization: Bearer slp_…`. The
+token identifies the device and its organization; this route ignores
+`X-Organization-ID`. The body is the snapshot schema version 1 (`InventorySnapshot`
+in `models.py`, documented in `/docs` and in `docs/cve-minimum.md`, 6.1), JSON,
+optionally gzip-compressed, at most 10 MiB before and after decompression.
+Parsing and database writes run in the thread pool, not on the event loop.
+The answer is `202 accepted` for new content and `200 unchanged` when the
+content (OS and packages) equals the latest snapshot. Matching runs later, in a
+separate process.
+
+Devices and tokens are managed from the command line. Tokens are printed once
+on stdout; the database keeps only their SHA-256. A device has one active
+token: issuing a new one revokes the previous one.
+
+```bash
+python -m sleep_api.admin org create --id org-acme --name "ACME"
+python -m sleep_api.admin device create --org org-acme --id web-01 --role "Web"   # prints the first token
+python -m sleep_api.admin device token --org org-acme --id web-01    # rotate
+python -m sleep_api.admin device revoke --org org-acme --id web-01
+```
+
+In the Compose stack run them as `docker compose exec -T api python -m sleep_api.admin …`.
+
+Every analyst-facing tenant route currently requires `X-Organization-ID`. This is a
 development boundary only; production authentication will derive the tenant and
 role from verified identity claims instead of trusting a client-provided header.
 

@@ -12,6 +12,9 @@ dependencies = [
   "fastapi>=0.116,<1",
   "pydantic>=2.11,<3",
   "psycopg[binary]>=3.2,<4",
+  # The vulnerability knowledge base is read through the sleep-vulndb package
+  # from this repository (services/vulndb), never from PyPI.
+  "sleep-vulndb @ {root:parent:uri}/vulndb",
   "sqlalchemy>=2.0,<3",
   "uvicorn[standard]>=0.35,<1",
 ]
@@ -21,6 +24,10 @@ dev = [
   "httpx>=0.28,<1",
   "pytest>=8.4,<10",
 ]
+
+[tool.hatch.metadata]
+# Needed for the local sleep-vulndb reference above.
+allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/sleep_api"]

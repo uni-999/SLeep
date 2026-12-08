@@ -16,8 +16,9 @@ explainable remediation plans.
 - `docs/vulnerability-database.md`: design of the vulnerability knowledge base (in Russian).
 - `compose.yaml`: provider-neutral self-hosted web, API, and updater stack behind Caddy.
 
-The current slice persists representative seed data in PostgreSQL while the
-agent and ingestion pipeline are being implemented.
+The API stores product state in PostgreSQL and accepts inventory snapshots
+from device agents authenticated by per-device tokens. CVE matching and the Go
+agent are being implemented (`docs/cve-minimum.md`).
 
 ## Run the full stack
 

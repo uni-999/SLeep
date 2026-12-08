@@ -8,9 +8,11 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     Integer,
     String,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -63,7 +65,8 @@ class DeviceRecord(Base):
     address: Mapped[str] = mapped_column(String(255))
     status: Mapped[str] = mapped_column(String(32))
     risk_score: Mapped[int] = mapped_column(Integer, default=0)
-    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # NULL until the device's agent sends its first snapshot.
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, onupdate=now_utc)
 
@@ -88,6 +91,41 @@ class InventorySnapshotRecord(Base):
     inventory: Mapped[dict[str, object]] = mapped_column(JSON)
     collected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+
+
+class AgentTokenRecord(Base):
+    """Bearer token of one device's agent (docs/cve-minimum.md, decision 6).
+
+    Only the SHA-256 of the token is stored: the token carries 256 random bits,
+    so a slow password hash adds nothing. The organization comes from the
+    token, never from a request header. A device has at most one active
+    (not revoked) token; issuing a new one revokes the previous one.
+    """
+
+    __tablename__ = "agent_tokens"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "device_id"],
+            ["devices.organization_id", "devices.id"],
+            ondelete="CASCADE",
+        ),
+        CheckConstraint("length(token_hash) = 64", name="ck_agent_tokens_token_hash"),
+        Index(
+            "uq_agent_tokens_active_device",
+            "device_id",
+            unique=True,
+            postgresql_where=text("revoked_at IS NULL"),
+            sqlite_where=text("revoked_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(String(64), index=True)
+    device_id: Mapped[str] = mapped_column(String(36))
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class CveFindingRecord(Base):
