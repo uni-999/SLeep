@@ -6,18 +6,20 @@ import {
   RefreshCw,
   Server,
   ServerOff,
-  Shield,
   ShieldAlert,
 } from 'lucide-react';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { TooltipProvider } from '@/components/ui/tooltip';
-import { api, ORGANIZATION_ID, type Device } from '@/lib/api/client';
+import { api, type Device } from '@/lib/api/client';
 import { useResource } from '@/lib/api/use-resource';
+import { useAccount } from '@/lib/auth';
 import { ago } from '@/lib/format';
+import { navigate } from '@/lib/router';
 import { cn } from '@/lib/utils';
+
+import { AppHeader } from './header';
 
 import { CveTab } from './cve-tab';
 import {
@@ -33,7 +35,8 @@ import { EmptyState, ErrorState, LoadingRows } from './states';
 const loadDevices = (signal: AbortSignal) => api.devices(signal);
 const loadKnowledgeBase = (signal: AbortSignal) => api.knowledgeBase(signal);
 
-export default function Home() {
+export default function Workspace() {
+  const account = useAccount();
   // One "refresh" bumps every resource on the screen.
   const [version, setVersion] = useState(0);
   const devices = useResource('devices', loadDevices, {
@@ -52,68 +55,75 @@ export default function Home() {
   const refreshing = devices.loading || knowledge.loading;
 
   return (
-    <TooltipProvider>
-      <div className="min-h-screen bg-[#f4f6f5] text-zinc-900">
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-zinc-200 bg-white px-4 sm:px-6">
-          <AppLogo />
-          <div className="flex items-center gap-2">
-            <Badge
-              variant="outline"
-              className="hidden rounded-md border-zinc-200 text-zinc-600 sm:flex"
-            >
-              {ORGANIZATION_ID}
-            </Badge>
-            <Button
-              variant="outline"
-              size="sm"
-              className="border-zinc-200"
-              onClick={() => setVersion((value) => value + 1)}
-              disabled={refreshing}
-            >
-              <RefreshCw
-                data-icon="inline-start"
-                className={cn(refreshing && 'animate-spin')}
-              />
-              Обновить
-            </Button>
+    <div className="min-h-screen bg-[#f4f6f5] text-zinc-900">
+      <AppHeader
+        actions={
+          <Button
+            variant="outline"
+            size="sm"
+            className="border-zinc-200"
+            onClick={() => setVersion((value) => value + 1)}
+            disabled={refreshing}
+          >
+            <RefreshCw
+              data-icon="inline-start"
+              className={cn(refreshing && 'animate-spin')}
+            />
+            <span className="hidden sm:inline">Обновить</span>
+          </Button>
+        }
+      />
+
+      <div className="mx-auto grid min-h-[calc(100vh-56px)] max-w-[1600px] grid-cols-1 lg:grid-cols-[232px_minmax(0,1fr)]">
+        <aside className="border-b border-zinc-200 bg-[#eef1ef] lg:border-b-0 lg:border-r">
+          <div className="flex items-center justify-between px-4 pb-2 pt-4">
+            <p className="text-xs font-semibold text-zinc-700">Устройства</p>
+            <DeviceCountBadge count={devices.data?.length} />
           </div>
-        </header>
+          {devices.data && (
+            <DeviceList
+              devices={list}
+              selectedId={device?.id}
+              onSelect={setSelectedId}
+            />
+          )}
+          <WorkspaceStatus devices={devices.data} knowledge={knowledge} />
+        </aside>
 
-        <div className="mx-auto grid min-h-[calc(100vh-56px)] max-w-[1600px] grid-cols-1 lg:grid-cols-[232px_minmax(0,1fr)]">
-          <aside className="border-b border-zinc-200 bg-[#eef1ef] lg:border-b-0 lg:border-r">
-            <div className="flex items-center justify-between px-4 pb-2 pt-4">
-              <p className="text-xs font-semibold text-zinc-700">Устройства</p>
-              <DeviceCountBadge count={devices.data?.length} />
-            </div>
-            {devices.data && (
-              <DeviceList
-                devices={list}
-                selectedId={device?.id}
-                onSelect={setSelectedId}
-              />
-            )}
-            <WorkspaceStatus devices={devices.data} knowledge={knowledge} />
-          </aside>
-
-          <main className="min-w-0 bg-white">
-            {devices.error && !devices.data ? (
-              <ErrorState error={devices.error} onRetry={devices.reload} />
-            ) : !devices.data ? (
-              <LoadingRows rows={6} className="py-8" />
-            ) : !device ? (
+        <main className="min-w-0 bg-white">
+          {devices.error && !devices.data ? (
+            <ErrorState error={devices.error} onRetry={devices.reload} />
+          ) : !devices.data ? (
+            <LoadingRows rows={6} className="py-8" />
+          ) : !device ? (
+            <div className="py-24">
               <EmptyState
                 icon={ServerOff}
                 title="Устройств пока нет"
-                hint="Зарегистрируйте устройство командой sleep_api.admin device create и установите на него агента."
-                className="py-24"
+                hint={
+                  account.role === 'admin'
+                    ? 'Добавьте устройство в личном кабинете и установите на него агента с выданным токеном.'
+                    : 'Попросите администратора организации добавить устройства.'
+                }
               />
-            ) : (
-              <DeviceView key={device.id} device={device} version={version} />
-            )}
-          </main>
-        </div>
+              {account.role === 'admin' && (
+                <div className="text-center">
+                  <Button
+                    size="sm"
+                    className="bg-[#12382e] text-white hover:bg-[#0d2a22]"
+                    onClick={() => navigate('/account/devices')}
+                  >
+                    Добавить устройство
+                  </Button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <DeviceView key={device.id} device={device} version={version} />
+          )}
+        </main>
       </div>
-    </TooltipProvider>
+    </div>
   );
 }
 
@@ -269,24 +279,6 @@ function Metric({
       {hint && (
         <p className="truncate font-mono text-[10px] text-zinc-500">{hint}</p>
       )}
-    </div>
-  );
-}
-
-function AppLogo() {
-  return (
-    <div className="flex items-center gap-2.5">
-      <span className="grid size-8 place-items-center rounded-md bg-[#12382e] text-white">
-        <Shield className="size-4" strokeWidth={2.25} />
-      </span>
-      <div>
-        <p className="text-sm font-semibold leading-none text-zinc-950">
-          SLeep
-        </p>
-        <p className="mt-1 text-[10px] leading-none text-zinc-500">
-          Security posture
-        </p>
-      </div>
     </div>
   );
 }

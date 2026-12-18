@@ -1,4 +1,4 @@
-import type { MatchStatus, Severity } from '@/lib/api/client';
+import type { MatchStatus, Severity, UserRole } from '@/lib/api/client';
 
 export const severityLabels: Record<Severity, string> = {
   critical: 'Критическая',
@@ -39,4 +39,9 @@ export const matchStatusText: Record<
     title: 'Сопоставление завершилось ошибкой',
     hint: 'Находки могли устареть. Сопоставление будет повторено автоматически.',
   },
+};
+
+export const ROLE_NAMES: Record<UserRole, string> = {
+  admin: 'Администратор',
+  analyst: 'Аналитик',
 };
