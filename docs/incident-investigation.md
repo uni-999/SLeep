@@ -103,7 +103,7 @@ API и составные внешние ключи `(organization_id, …)`, ч
 | `verdict` | `varchar(32)` null | `true_positive`, `false_positive`, `benign`, `undetermined`. |
 | `conclusion` | `text` null | Вывод аналитика. |
 | `severity_override` | `varchar(16)` null | Ручная критичность; если пусто — вычисляется. |
-| `created_by` | `varchar(36)` null FK → `users` | Автор (заполняется, когда появится аутентификация). |
+| `created_by` | `varchar(36)` null FK → `users` | Автор — пользователь сессии, создавшей инцидент. |
 | `created_at`, `updated_at`, `closed_at` | `timestamptz` | Служебные отметки. |
 
 Ограничения:
@@ -261,8 +261,9 @@ closed -> investigating   (переоткрытие)
 
 ## 8. API
 
-Все маршруты требуют `X-Organization-ID` (временная граница до появления
-аутентификации) и возвращают только объекты своей организации. Чужой или
+Все маршруты требуют сессии аналитика (cookie `sleep_session`; организация и
+роль берутся из неё, `X-Organization-ID` игнорируется) и возвращают только
+объекты своей организации. Изменяющие запросы несут заголовок `X-SLeep-CSRF: 1`. Чужой или
 несуществующий объект — `404`. События и устройства адресуются внешними
 идентификаторами, как в существующем API.
 
@@ -290,7 +291,8 @@ closed -> investigating   (переоткрытие)
 
 ```http
 POST /v1/incidents
-X-Organization-ID: org-demo
+Cookie: sleep_session=…
+X-SLeep-CSRF: 1
 
 {
   "title": "Подбор пароля SSH на prod-web-01",

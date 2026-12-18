@@ -22,7 +22,9 @@ specialists. It never receives general-purpose remote control of customer hosts.
   PostgreSQL under its own role that owns only the `vulndb` schema, so a flaw
   in parsing external feeds cannot reach tenant data. See
   [`vulnerability-database.md`](vulnerability-database.md).
-- FastAPI exposes tenant-scoped product APIs.
+- FastAPI exposes tenant-scoped product APIs. Analysts sign in with an e-mail
+  and a password; the organization and the role come from the session, never
+  from a request header.
 - React and TypeScript provide the analyst workspace.
 - PostgreSQL stores normalized product state; object storage keeps raw snapshots
   and generated reports.
@@ -127,8 +129,32 @@ end-to-end scenario, not with partially built parts of every component.
    phase 1 is accepted.
 3. **Remaining MVP scope.** Log collection and event clustering beyond seed
    data, RHEL-compatible and Windows agents, mTLS enrollment, execution of
-   safe probes, network exposure, the remediation plan with horizons, and
-   analyst authentication.
+   safe probes, network exposure, and the remediation plan with horizons.
+
+Analyst sign-in was moved ahead of phase 3 (see "Analyst accounts" below):
+without it the site could only be shared behind one common password.
+
+## Analyst accounts
+
+Each analyst has an account in exactly one organization, identified by an
+e-mail that is unique across organizations. Accounts are created on the
+server with the admin command (`sleep_api.admin user create`); there is no
+self-registration. Two roles exist: `admin` manages the organization's
+devices, agent tokens and accounts from the account page; `analyst` reads.
+An administrator cannot demote or disable themselves, so every organization
+keeps one active administrator.
+
+Sign-in sets an HttpOnly, SameSite=Strict session cookie; the database keeps
+only the SHA-256 of the session token, as for agent tokens. Passwords are
+hashed with argon2id (at least 12 characters), five wrong attempts lock the
+account for 15 minutes, sessions end after 12 hours of inactivity or 7 days,
+and a password change or a disabled account ends the sessions. State-changing
+requests carry a custom CSRF header. The account page shows the profile, the
+password form and the active sessions, and for administrators the devices with
+their agent tokens and the organization's accounts.
+
+Single sign-on (OIDC/SAML), self-registration, invitations by e-mail and
+fine-grained permissions are outside the MVP.
 
 ## MVP boundary
 

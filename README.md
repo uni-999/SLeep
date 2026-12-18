@@ -27,6 +27,8 @@ cp .env.example .env
 docker compose up --build -d
 ```
 
-Open `http://localhost:8080` and sign in as `analyst` / `sleep-local`. Deployment,
+Set `SLEEP_SEED_DEMO=true` in `.env` for sample data, open `http://localhost:8080`
+and sign in as `admin@sleep.local` (or `analyst@sleep.local`) with the password
+`sleep-local-demo`. Accounts are created with `python -m sleep_api.admin user create`. Deployment,
 production secrets, and custom-domain instructions are in
 [`docs/self-hosting.md`](docs/self-hosting.md).
