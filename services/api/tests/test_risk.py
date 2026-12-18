@@ -15,7 +15,7 @@ from sleep_api.main import app
 from sleep_api.risk import SEVERITY_IMPACT, finding_priority
 from sleep_api.seed import seed_demo
 from sleep_vulndb.db_models import EpssScoreRecord
-from support import add_advisory, add_finding, mark_synced, memory_engine
+from support import SessionClient, add_advisory, add_finding, mark_synced, memory_engine
 from test_matcher import OPENSSH_OLD, T0, findings, match, package, send_snapshot
 
 Sessions = sessionmaker[Session]
@@ -139,7 +139,7 @@ def api() -> Iterator[tuple[TestClient, Sessions]]:
             yield session
 
     app.dependency_overrides[get_session] = override
-    with TestClient(app) as client:
+    with SessionClient(app, sessions) as client:
         yield client, sessions
     app.dependency_overrides.clear()
     engine.dispose()

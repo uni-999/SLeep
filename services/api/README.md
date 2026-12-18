@@ -48,8 +48,8 @@ docker build -f services/api/Dockerfile .    # what compose.yaml does
 
 Agents send inventory snapshots to `POST /v1/agent/snapshots` (behind the
 gateway: `/api/v1/agent/snapshots`) with `Authorization: Bearer slp_…`. The
-token identifies the device and its organization; this route ignores
-`X-Organization-ID`. The body is the snapshot schema version 1 (`InventorySnapshot`
+token identifies the device and its organization; a session cookie is not
+accepted here. The body is the snapshot schema version 1 (`InventorySnapshot`
 in `models.py`, documented in `/docs` and in `docs/cve-minimum.md`, 6.1), JSON,
 optionally gzip-compressed, at most 10 MiB before and after decompression.
 Parsing and database writes run in the thread pool, not on the event loop.
@@ -57,7 +57,8 @@ The answer is `202 accepted` for new content and `200 unchanged` when the
 content (OS and packages) equals the latest snapshot. Matching runs later, in a
 separate process.
 
-Devices and tokens are managed from the command line. Tokens are printed once
+Devices and tokens are managed from the command line or, by an administrator, from
+the account page of the web app (`/v1/devices`). Tokens are shown once
 on stdout; the database keeps only their SHA-256. A device has one active
 token: issuing a new one revokes the previous one.
 
@@ -128,9 +129,15 @@ python -m sleep_api.openapi > openapi.json
 cd ../../apps/web && pnpm gen:api
 ```
 
-Every analyst-facing tenant route currently requires `X-Organization-ID`. This is a
-development boundary only; production authentication will derive the tenant and
-role from verified identity claims instead of trusting a client-provided header.
+Every analyst-facing route requires a session: `POST /v1/auth/login` checks the
+e-mail and password (argon2id) and sets the HttpOnly `sleep_session` cookie. The
+organization and the role (`admin` or `analyst`) come from the session;
+`X-Organization-ID` is ignored. Requests that change something also need the
+`X-SLeep-CSRF: 1` header. Accounts are created with
+`python -m sleep_api.admin user create`; the account routes (`/v1/account…`)
+let users change their name, password and sessions, and administrators manage
+devices, agent tokens (`/v1/devices`, `/v1/devices/{id}/token`) and accounts
+(`/v1/users`). The logic lives in `auth.py`; the tests are in `tests/test_auth.py`.
 
 Device `cve_count` and `critical_cve_count` are computed from `cve_findings` on
 every read; they are not stored on the device row.

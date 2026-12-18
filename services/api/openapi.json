@@ -1,6 +1,91 @@
 {
   "components": {
     "schemas": {
+      "Account": {
+        "description": "The signed-in user.",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "last_login_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Login At"
+          },
+          "organization": {
+            "$ref": "#/components/schemas/Organization"
+          },
+          "role": {
+            "$ref": "#/components/schemas/UserRole"
+          }
+        },
+        "required": [
+          "id",
+          "email",
+          "display_name",
+          "role",
+          "organization",
+          "created_at",
+          "last_login_at"
+        ],
+        "title": "Account",
+        "type": "object"
+      },
+      "AccountUpdate": {
+        "properties": {
+          "display_name": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Display Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "display_name"
+        ],
+        "title": "AccountUpdate",
+        "type": "object"
+      },
+      "AgentTokenIssued": {
+        "description": "A new agent token. It is shown only once: the API keeps its SHA-256.",
+        "properties": {
+          "device_id": {
+            "title": "Device Id",
+            "type": "string"
+          },
+          "token": {
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id",
+          "token"
+        ],
+        "title": "AgentTokenIssued",
+        "type": "object"
+      },
       "CveFinding": {
         "properties": {
           "advisory_id": {
@@ -285,6 +370,18 @@
             "title": "Address",
             "type": "string"
           },
+          "agent_token_created_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Token Created At"
+          },
           "critical_cve_count": {
             "minimum": 0.0,
             "title": "Critical Cve Count",
@@ -412,6 +509,38 @@
           "last_seen_at"
         ],
         "title": "Device",
+        "type": "object"
+      },
+      "DeviceCreate": {
+        "properties": {
+          "id": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "role": {
+            "default": "",
+            "maxLength": 255,
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "DeviceCreate",
         "type": "object"
       },
       "DeviceStatus": {
@@ -715,6 +844,28 @@
         "title": "KnowledgeSourceStatus",
         "type": "object"
       },
+      "LoginRequest": {
+        "properties": {
+          "email": {
+            "maxLength": 320,
+            "minLength": 3,
+            "title": "Email",
+            "type": "string"
+          },
+          "password": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Password",
+            "type": "string"
+          }
+        },
+        "required": [
+          "email",
+          "password"
+        ],
+        "title": "LoginRequest",
+        "type": "object"
+      },
       "MatchStatus": {
         "description": "Outcome of the last CVE matching run of a device (decision 9).\n\nAnything but OK means the findings may be stale or missing: the device\nmust not be shown as having no vulnerabilities.",
         "enum": [
@@ -726,6 +877,115 @@
         ],
         "title": "MatchStatus",
         "type": "string"
+      },
+      "Organization": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "Organization",
+        "type": "object"
+      },
+      "OrganizationUser": {
+        "properties": {
+          "active": {
+            "title": "Active",
+            "type": "boolean"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "has_password": {
+            "title": "Has Password",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "last_login_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Login At"
+          },
+          "locked_until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Locked Until"
+          },
+          "role": {
+            "$ref": "#/components/schemas/UserRole"
+          }
+        },
+        "required": [
+          "id",
+          "email",
+          "display_name",
+          "role",
+          "active",
+          "locked_until",
+          "has_password",
+          "created_at",
+          "last_login_at"
+        ],
+        "title": "OrganizationUser",
+        "type": "object"
+      },
+      "PasswordChange": {
+        "properties": {
+          "current_password": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Current Password",
+            "type": "string"
+          },
+          "new_password": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "New Password",
+            "type": "string"
+          }
+        },
+        "required": [
+          "current_password",
+          "new_password"
+        ],
+        "title": "PasswordChange",
+        "type": "object"
       },
       "ProbeJob": {
         "properties": {
@@ -865,6 +1125,52 @@
           "raw_record_refs"
         ],
         "title": "SecurityEvent",
+        "type": "object"
+      },
+      "SessionInfo": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "current": {
+            "title": "Current",
+            "type": "boolean"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "ip_address": {
+            "title": "Ip Address",
+            "type": "string"
+          },
+          "last_seen_at": {
+            "format": "date-time",
+            "title": "Last Seen At",
+            "type": "string"
+          },
+          "user_agent": {
+            "title": "User Agent",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "current",
+          "user_agent",
+          "ip_address",
+          "created_at",
+          "last_seen_at",
+          "expires_at"
+        ],
+        "title": "SessionInfo",
         "type": "object"
       },
       "Severity": {
@@ -1065,6 +1371,42 @@
         "title": "SnapshotReceipt",
         "type": "object"
       },
+      "UserRole": {
+        "description": "admin also manages the organization's devices, tokens and accounts.",
+        "enum": [
+          "admin",
+          "analyst"
+        ],
+        "title": "UserRole",
+        "type": "string"
+      },
+      "UserUpdate": {
+        "properties": {
+          "active": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UserRole"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "UserUpdate",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "ctx": {
@@ -1166,6 +1508,174 @@
         "summary": "Readiness"
       }
     },
+    "/v1/account": {
+      "get": {
+        "operationId": "get_account_v1_account_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Account"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Account"
+      },
+      "patch": {
+        "operationId": "update_account_v1_account_patch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Account"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Account"
+      }
+    },
+    "/v1/account/password": {
+      "post": {
+        "description": "Change the password; every other session of the user ends.\n\nA wrong current password counts towards the sign-in lock, so a stolen\nsession cannot guess the password without limit.",
+        "operationId": "change_password_v1_account_password_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "The current password is wrong or the new one breaks the policy"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "description": "Too many wrong passwords: the account is locked for a while"
+          }
+        },
+        "summary": "Change Password"
+      }
+    },
+    "/v1/account/sessions": {
+      "get": {
+        "description": "Active sessions of the signed-in user, most recently used first.",
+        "operationId": "list_sessions_v1_account_sessions_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SessionInfo"
+                  },
+                  "title": "Response List Sessions V1 Account Sessions Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Sessions"
+      }
+    },
+    "/v1/account/sessions/{session_id}": {
+      "delete": {
+        "description": "End one of the user's sessions; ending the current one signs out.",
+        "operationId": "end_account_session_v1_account_sessions__session_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "End Account Session"
+      }
+    },
     "/v1/agent/snapshots": {
       "post": {
         "description": "Store the snapshot and answer at once; matching runs in the matcher.\n\nThe body is read here rather than declared as a parameter, so the token is\nchecked before any of it is read and the size limit holds for gzip bodies.\nOnly the read is asynchronous: parsing and the database work run in the\nthread pool, so a large snapshot or a waiting row lock does not stall the\nevent loop for every other request.",
@@ -1232,20 +1742,79 @@
         "summary": "Receive an inventory snapshot from a device agent"
       }
     },
+    "/v1/auth/login": {
+      "post": {
+        "description": "Check the e-mail and password and set the session cookie.\n\nA session this browser already had ends, so signing in again (or as\nsomeone else) does not leave it behind.",
+        "operationId": "login_v1_auth_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Account"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Wrong e-mail or password, or the account is deactivated or locked"
+          },
+          "403": {
+            "description": "No X-SLeep-CSRF header"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "description": "Too many failed sign-ins from this address: retry after Retry-After seconds"
+          }
+        },
+        "summary": "Login"
+      }
+    },
+    "/v1/auth/logout": {
+      "post": {
+        "description": "End the current session. Answers 204 even without one.",
+        "operationId": "logout_v1_auth_logout_post",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Logout"
+      }
+    },
     "/v1/devices": {
       "get": {
         "operationId": "list_devices_v1_devices_get",
-        "parameters": [
-          {
-            "in": "header",
-            "name": "x-organization-id",
-            "required": true,
-            "schema": {
-              "title": "X-Organization-Id",
-              "type": "string"
-            }
-          }
-        ],
         "responses": {
           "200": {
             "content": {
@@ -1273,6 +1842,46 @@
           }
         },
         "summary": "List Devices"
+      },
+      "post": {
+        "description": "Register a device and issue its first agent token (shown once).",
+        "operationId": "register_device_v1_devices_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentTokenIssued"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "description": "A device with this id already exists"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Register Device"
       }
     },
     "/v1/devices/{device_id}": {
@@ -1285,15 +1894,6 @@
             "required": true,
             "schema": {
               "title": "Device Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "header",
-            "name": "x-organization-id",
-            "required": true,
-            "schema": {
-              "title": "X-Organization-Id",
               "type": "string"
             }
           }
@@ -1442,15 +2042,6 @@
               "title": "Offset",
               "type": "integer"
             }
-          },
-          {
-            "in": "header",
-            "name": "x-organization-id",
-            "required": true,
-            "schema": {
-              "title": "X-Organization-Id",
-              "type": "string"
-            }
           }
         ],
         "responses": {
@@ -1500,15 +2091,6 @@
               "title": "Cve Id",
               "type": "string"
             }
-          },
-          {
-            "in": "header",
-            "name": "x-organization-id",
-            "required": true,
-            "schema": {
-              "title": "X-Organization-Id",
-              "type": "string"
-            }
           }
         ],
         "responses": {
@@ -1555,15 +2137,6 @@
             "required": true,
             "schema": {
               "title": "Cve Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "header",
-            "name": "x-organization-id",
-            "required": true,
-            "schema": {
-              "title": "X-Organization-Id",
               "type": "string"
             }
           }
@@ -1631,15 +2204,6 @@
               ],
               "title": "Event Type"
             }
-          },
-          {
-            "in": "header",
-            "name": "x-organization-id",
-            "required": true,
-            "schema": {
-              "title": "X-Organization-Id",
-              "type": "string"
-            }
           }
         ],
         "responses": {
@@ -1671,6 +2235,76 @@
         "summary": "List Events"
       }
     },
+    "/v1/devices/{device_id}/token": {
+      "delete": {
+        "operationId": "revoke_agent_token_v1_devices__device_id__token_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "title": "Device Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Revoke Agent Token"
+      },
+      "post": {
+        "description": "Issue a new agent token; the previous one stops working at once.",
+        "operationId": "reissue_agent_token_v1_devices__device_id__token_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "title": "Device Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentTokenIssued"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Reissue Agent Token"
+      }
+    },
     "/v1/knowledge-base/status": {
       "get": {
         "description": "When each knowledge-base source last updated. Global reference data, no tenant.",
@@ -1685,9 +2319,105 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "summary": "Knowledge Base Status"
+      }
+    },
+    "/v1/users": {
+      "get": {
+        "description": "Accounts of the organization. New ones are created by the admin CLI.",
+        "operationId": "list_users_v1_users_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/OrganizationUser"
+                  },
+                  "title": "Response List Users V1 Users Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Users"
+      }
+    },
+    "/v1/users/{user_id}": {
+      "patch": {
+        "description": "Change a role or (de)activate an account; deactivation ends its sessions.\n\nAn administrator cannot demote or deactivate themselves, so every\norganization keeps at least one active administrator.",
+        "operationId": "update_user_v1_users__user_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationUser"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "description": "Administrators cannot change their own role or deactivate themselves"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update User"
       }
     }
   }

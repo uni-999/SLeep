@@ -17,7 +17,7 @@ from sleep_api.main import app
 from sleep_api.matcher import match_all
 from sleep_api.seed import seed_demo
 from sleep_vulndb.db_models import EpssScoreRecord, KevEntryRecord
-from support import add_advisory, mark_synced, memory_engine
+from support import SessionClient, add_advisory, mark_synced, memory_engine
 from test_matcher import T0
 
 Sessions = sessionmaker[Session]
@@ -58,7 +58,7 @@ def workspace() -> Iterator[tuple[TestClient, Sessions]]:
             yield session
 
     app.dependency_overrides[get_session] = override
-    with TestClient(app) as client:
+    with SessionClient(app, sessions) as client:
         yield client, sessions
     app.dependency_overrides.clear()
     engine.dispose()
@@ -211,7 +211,7 @@ def test_unknown_or_foreign_finding_is_404(
 
 def test_knowledge_base_status(workspace: tuple[TestClient, Sessions]) -> None:
     client, _ = workspace
-    response = client.get("/v1/knowledge-base/status")
+    response = client.get("/v1/knowledge-base/status", headers=HEADERS)
 
     assert response.status_code == 200
     status = response.json()
@@ -237,7 +237,7 @@ def test_empty_knowledge_base_status() -> None:
 
     app.dependency_overrides[get_session] = override
     try:
-        status = TestClient(app).get("/v1/knowledge-base/status").json()
+        status = SessionClient(app, sessions).get("/v1/knowledge-base/status", headers=HEADERS).json()
     finally:
         app.dependency_overrides.clear()
         engine.dispose()

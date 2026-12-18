@@ -22,7 +22,7 @@ from sleep_api.models import InventorySnapshot, MatchStatus, SnapshotOs
 from sleep_api.seed import seed_demo
 from sleep_vulndb.db_models import AdvisoryRecord, AffectedPackageRecord, EpssScoreRecord, KevEntryRecord
 from sleep_vulndb.sources.osv import OSV_SOURCES
-from support import JAMMY, add_advisory, mark_synced, memory_engine
+from support import JAMMY, SessionClient, add_advisory, mark_synced, memory_engine
 
 Sessions = sessionmaker[Session]
 VULNDB_FIXTURES = Path(__file__).resolve().parents[2] / "vulndb" / "tests" / "fixtures"
@@ -531,7 +531,7 @@ def test_seed_snapshot_matches_the_real_osv_record() -> None:
 
     app.dependency_overrides[get_session] = override
     try:
-        client = TestClient(app)
+        client = SessionClient(app, sessions)
         headers = {"X-Organization-ID": "org-demo"}
         [cve] = client.get("/v1/devices/prod-web-01/cves", headers=headers).json()["items"]
         listed = {item["id"]: item for item in client.get("/v1/devices", headers=headers).json()}

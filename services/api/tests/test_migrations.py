@@ -153,3 +153,68 @@ def test_migration_chain_on_postgres() -> None:
     run_alembic(database_url, "upgrade", "head")
     run_alembic(database_url, "check")
     run_alembic(database_url, "downgrade", "base")
+
+
+def test_auth_migration_prepares_existing_users(tmp_path: Path) -> None:
+    """0008: existing users get an external id, a lower-case e-mail and a known role."""
+    database_url = f"sqlite+pysqlite:///{tmp_path / 'users.db'}"
+    run_alembic(database_url, "upgrade", "20261208_0007")
+
+    engine = create_engine(database_url)
+    with engine.begin() as connection:
+        connection.execute(
+            text("INSERT INTO organizations (id, name, created_at) VALUES ('org-a', 'A', CURRENT_TIMESTAMP)")
+        )
+        connection.execute(
+            text(
+                "INSERT INTO users (id, organization_id, email, display_name, role, created_at)"
+                " VALUES ('user-1', 'org-a', 'SOC@Example.Local', 'SOC', 'soc_analyst', CURRENT_TIMESTAMP)"
+            )
+        )
+    engine.dispose()
+
+    run_alembic(database_url, "upgrade", "head")
+    with engine.connect() as connection:
+        user = connection.execute(
+            text("SELECT public_id, email, role, password_hash, failed_logins FROM users WHERE id = 'user-1'")
+        ).one()
+    engine.dispose()
+    assert user.public_id.startswith("usr-")
+    assert (user.email, user.role, user.password_hash, user.failed_logins) == ("soc@example.local", "analyst", None, 0)
+
+    run_alembic(database_url, "downgrade", "20261208_0007")
+
+
+def test_auth_migration_refuses_duplicate_logins(tmp_path: Path) -> None:
+    """E-mails become logins: duplicates across organizations or by case are listed, not crashed on."""
+    database_url = f"sqlite+pysqlite:///{tmp_path / 'duplicates.db'}"
+    run_alembic(database_url, "upgrade", "20261208_0007")
+
+    engine = create_engine(database_url)
+    with engine.begin() as connection:
+        for org in ("org-a", "org-b"):
+            connection.execute(
+                text("INSERT INTO organizations (id, name, created_at) VALUES (:id, :id, CURRENT_TIMESTAMP)"),
+                {"id": org},
+            )
+        for user_id, org, email in (("u1", "org-a", "Soc@Example.Local"), ("u2", "org-b", "soc@example.local")):
+            connection.execute(
+                text(
+                    "INSERT INTO users (id, organization_id, email, display_name, role, created_at)"
+                    " VALUES (:id, :org, :email, 'SOC', 'soc_analyst', CURRENT_TIMESTAMP)"
+                ),
+                {"id": user_id, "org": org, "email": email},
+            )
+    engine.dispose()
+
+    environment = os.environ.copy()
+    environment["SLEEP_DATABASE_URL"] = database_url
+    result = subprocess.run(
+        [sys.executable, "-m", "alembic", "-c", "alembic.ini", "upgrade", "head"],
+        cwd=SERVICE_ROOT,
+        env=environment,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert "soc@example.local (2)" in result.stderr
