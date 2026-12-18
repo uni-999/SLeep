@@ -397,6 +397,17 @@ class SqlRepository:
             .correlate(DeviceRecord)
             .scalar_subquery()
         )
+        agent_token_created_at = (
+            select(AgentTokenRecord.created_at)
+            .where(
+                AgentTokenRecord.organization_id == DeviceRecord.organization_id,
+                AgentTokenRecord.device_id == DeviceRecord.id,
+                AgentTokenRecord.revoked_at.is_(None),
+            )
+            .limit(1)
+            .correlate(DeviceRecord)
+            .scalar_subquery()
+        )
         return (
             select(
                 DeviceRecord,
@@ -405,6 +416,7 @@ class SqlRepository:
                 func.coalesce(counts.c.risk_score, 0),
                 risk_finding,
                 last_snapshot_at,
+                agent_token_created_at,
             )
             .outerjoin(counts, counts.c.device_id == DeviceRecord.id)
             .where(DeviceRecord.organization_id == organization_id)
@@ -418,6 +430,7 @@ class SqlRepository:
         risk_score: int,
         risk_finding: str | None,
         last_snapshot_at: datetime | None,
+        agent_token_created_at: datetime | None = None,
     ) -> Device:
         return Device(
             id=record.external_id,
@@ -437,6 +450,7 @@ class SqlRepository:
             match_status=MatchStatus(record.match_status),
             match_detail=record.match_detail,
             matched_at=record.matched_at,
+            agent_token_created_at=_aware(agent_token_created_at),
         )
 
     @staticmethod

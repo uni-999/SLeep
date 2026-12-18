@@ -63,10 +63,10 @@ def test_devices_are_tenant_scoped(api: tuple[TestClient, sessionmaker[Session]]
     assert other_tenant.json() == []
 
 
-def test_device_routes_require_tenant_header(api: tuple[TestClient, sessionmaker[Session]]) -> None:
+def test_device_routes_require_a_session(api: tuple[TestClient, sessionmaker[Session]]) -> None:
     client, _ = api
     response = client.get("/v1/devices/prod-web-01/cves")
-    assert response.status_code == 422
+    assert response.status_code == 401
 
 
 def test_cves_and_events_are_loaded_from_database(

@@ -11,14 +11,20 @@ cp .env.example .env
 docker compose up --build -d
 ```
 
-Open `http://localhost:8080` and sign in as `analyst` / `sleep-local` (the local
-credentials from `.env.example`). The API health endpoint is available at
-`http://localhost:8080/api/health`, and its OpenAPI UI is at
-`http://localhost:8080/api/docs`; both are behind the same login, for example
-`curl -u analyst:sleep-local http://localhost:8080/api/health`.
+Open `http://localhost:8080` and sign in. With `SLEEP_SEED_DEMO=true` (below)
+the demo accounts are `admin@sleep.local` (administrator) and
+`analyst@sleep.local` (analyst), both with the password `sleep-local-demo`.
+Without demo data, create the first account yourself (see "Analyst accounts").
+The API health endpoint is available at `http://localhost:8080/api/health`, and
+its OpenAPI UI is at `http://localhost:8080/api/docs`.
 
-The stack refuses to start when `.env` does not define `POSTGRES_PASSWORD`,
-`VULNDB_DB_PASSWORD`, `BASIC_AUTH_USER`, or `BASIC_AUTH_HASH`. An `.env`
+Local `.env` sets `SLEEP_SESSION_COOKIE_SECURE=false`, because browsers such as
+Safari drop `Secure` cookies on plain `http://localhost`. Keep it `true` (the
+default) on any host served over HTTPS.
+
+The stack refuses to start when `.env` does not define `POSTGRES_PASSWORD` or
+`VULNDB_DB_PASSWORD`. `BASIC_AUTH_USER` and `BASIC_AUTH_HASH` from older `.env`
+files are no longer used and can be deleted. An `.env`
 created before the vulnerability database got its own role lacks
 `VULNDB_DB_PASSWORD`: copy that line from `.env.example`.
 
@@ -49,18 +55,12 @@ HTTP_PORT=80
 HTTPS_PORT=443
 POSTGRES_PASSWORD=replace-with-a-long-random-secret
 VULNDB_DB_PASSWORD=replace-with-another-long-random-secret
-BASIC_AUTH_USER=replace-with-a-login
-BASIC_AUTH_HASH='$2a$14$...'
+SLEEP_SESSION_COOKIE_SECURE=true
+SLEEP_SEED_DEMO=false
 ```
 
-   Generate the password hash with Caddy and keep it in single quotes, because
-   Compose would otherwise treat the `$` characters as variable references:
-
-```bash
-docker run --rm caddy:2-alpine caddy hash-password --plaintext 'your-password'
-```
-
-   Never reuse the local `.env.example` values on a public host.
+   Never reuse the local `.env.example` values on a public host, and never seed
+   demo data there: the demo password is public.
 
 4. Start the stack:
 
@@ -163,27 +163,84 @@ the previous one; `device revoke` revokes it without a replacement. Only the
 SHA-256 of a token is stored, so a lost token cannot be shown again: issue a
 new one.
 
+## Analyst accounts
+
+Analysts sign in on `/login` with an e-mail and a password. Accounts are created
+on the server; the generated password is printed once:
+
+```bash
+docker compose exec api python -m sleep_api.admin org create --id org-acme --name "ACME"
+docker compose exec api python -m sleep_api.admin user create \
+  --org org-acme --email anna@acme.example --name "Анна" --role admin
+docker compose exec api python -m sleep_api.admin user password --email anna@acme.example
+docker compose exec api python -m sleep_api.admin user disable --email anna@acme.example
+```
+
+`--password-stdin` reads the password from stdin instead of generating one.
+Setting a password unlocks the account and ends its sessions. When no active
+account has a password, the API container says so in its log at start
+(`python -m sleep_api.admin user check`).
+
+### Upgrading from the shared basic-auth login
+
+Earlier versions closed the whole site with one HTTP basic-auth login. The
+`20261218_0008` migration keeps the existing users but gives them no
+password, and Caddy no longer asks for the shared login, so after the upgrade
+nobody can sign in until an operator acts:
+
+```bash
+docker compose up --build -d
+docker compose exec api python -m sleep_api.admin user password --email <existing e-mail>
+# or a new administrator:
+docker compose exec api python -m sleep_api.admin user create --org <org> --email <e-mail> --name <name> --role admin
+```
+
+Demo data is seeded only into an empty database, so an existing demo
+installation does not get the demo accounts either: create them as above or
+start from a fresh volume (`docker compose down -v`). E-mails become logins
+unique across organizations; the migration refuses to run, listing the
+conflicts, when two users share an e-mail (ignoring case). Remove
+`BASIC_AUTH_USER` and `BASIC_AUTH_HASH` from `.env`. An administrator
+(`--role admin`) also manages the organization's devices, agent tokens and
+accounts from the account page in the web app; an analyst only reads.
+
 ## Access boundary
 
-The API does not authenticate users yet: it trusts the `X-Organization-ID`
-header to select the tenant. HTTP basic authentication in Caddy therefore guards
-the whole site, including `/api`, so anonymous clients cannot read any tenant's
-data. Everyone who knows the shared login can still choose any organization, so
-this is suitable for a single-team demo only. Real authentication will derive the
-tenant and role from verified identity claims and replace this boundary.
+The API authenticates analysts itself. A successful sign-in sets the
+`sleep_session` cookie (HttpOnly, SameSite=Strict, Secure unless disabled
+above); the database stores only the SHA-256 of the session token. The
+organization and the role come from the session; `X-Organization-ID` is
+ignored. Sessions end after 12 hours without activity
+(`SLEEP_SESSION_IDLE_HOURS`), after 7 days in any case
+(`SLEEP_SESSION_MAX_DAYS`), on sign-out, on a password change (other sessions)
+and when the account is disabled. Passwords are hashed with argon2id, must be
+at least 12 characters long, and five wrong attempts in a row (at sign-in or
+when confirming the current password) lock the account for 15 minutes. A
+locked account gets the same answer as a wrong password, so sign-in does not
+reveal which e-mails exist. One client address may fail 20 times in 15
+minutes (`SLEEP_LOGIN_MAX_FAILURES_PER_ADDRESS`) before its sign-ins are
+refused with `429`; the counter lives in the API process. Ended and expired
+sessions are deleted 30 days later. Requests that change something must carry
+the `X-SLeep-CSRF: 1` header, which a cross-site page cannot set.
 
-The one exception is `POST /api/v1/agent/snapshots`. It is listed by exact
-method and path in `deploy/Caddyfile` and skips basic authentication, because
-agents authenticate with their device token instead; the API takes the
-organization from that token and ignores `X-Organization-ID` there. Every other
-path, including other methods on the same path, stays behind the login.
+Caddy no longer puts HTTP basic authentication in front of the site: the web
+app is public and shows the sign-in page. Without a session the API answers
+only `/health`, `/ready`, `POST /v1/auth/login`, `POST /v1/auth/logout`
+(which then does nothing), the OpenAPI description (`/docs`, `/openapi.json`;
+it describes the API but gives no access to data) and the agent endpoint
+below; every other route answers `401`.
+
+`POST /api/v1/agent/snapshots` is listed by exact method and path in
+`deploy/Caddyfile` with its larger body limit. Agents authenticate with their
+device token; the API takes the organization from that token. A session
+cookie is not accepted there.
 
 ## Current boundary
 
 The local stack seeds a demo organization when `SLEEP_SEED_DEMO=true`. Disable
 it before production deployment. Demo
 seeding is disabled by default; enable it explicitly only for a local preview. The
-event queue, object storage, analyst authentication, and agent mTLS enrollment
+event queue, object storage, single sign-on, and agent mTLS enrollment
 belong to later backend slices. Snapshot ingestion currently shares the API
 service and hostname; it can move to a separate service and hostname when mTLS
 enrollment arrives.

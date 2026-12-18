@@ -2,10 +2,10 @@
     encode zstd gzip
 
     # Agents send inventory snapshots with their device token
-    # (docs/cve-minimum.md, 6.2). This exact method and path is the only one
-    # outside basic_auth: the API authenticates it by the token and takes the
-    # organization from it, never from X-Organization-ID. New agent endpoints
-    # are added here one by one, not by a wildcard.
+    # (docs/cve-minimum.md, 6.2): the API authenticates the request by the
+    # token and takes the organization from it. This exact method and path
+    # gets the larger snapshot body limit; new agent endpoints are added here
+    # one by one, not by a wildcard.
     @agent_snapshots {
         method POST
         path /api/v1/agent/snapshots
@@ -21,21 +21,21 @@
         reverse_proxy api:8000
     }
 
+    # The analyst API authenticates every request itself: a session cookie
+    # set by POST /api/v1/auth/login, with the organization and the role taken
+    # from the session (CLAUDE.md, invariant 2). Only /health, /ready and the
+    # sign-in answer without one. Analyst requests are small JSON bodies.
+    handle_path /api/* {
+        request_body {
+            max_size 1MiB
+        }
+        reverse_proxy api:8000
+    }
+
+    # The web app (static files); it shows the sign-in page to visitors
+    # without a session.
     handle {
-        # Temporary access boundary until the API has real authentication.
-        # The analyst API still trusts X-Organization-ID, so everything else,
-        # including /api, must stay closed to anonymous clients.
-        basic_auth {
-            {$BASIC_AUTH_USER} {$BASIC_AUTH_HASH}
-        }
-
-        handle_path /api/* {
-            reverse_proxy api:8000
-        }
-
-        handle {
-            reverse_proxy web:80
-        }
+        reverse_proxy web:80
     }
 
     header {

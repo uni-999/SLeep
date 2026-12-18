@@ -5,11 +5,20 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from sleep_api import auth
 from sleep_api.database import Base, get_session
 from sleep_api.db_models import DeviceRecord
 from sleep_api.main import app
 from sleep_api.seed import seed_demo
-from support import add_finding, memory_engine
+from support import SessionClient, add_finding, memory_engine
+
+
+@pytest.fixture(autouse=True)
+def reset_login_throttle() -> Iterator[None]:
+    """The per-address sign-in counter lives in memory: start every test clean."""
+    auth.login_throttle.reset()
+    yield
+    auth.login_throttle.reset()
 
 
 @pytest.fixture
@@ -34,7 +43,7 @@ def api() -> Iterator[tuple[TestClient, sessionmaker[Session]]]:
             yield session
 
     app.dependency_overrides[get_session] = override_session
-    with TestClient(app) as client:
+    with SessionClient(app, testing_sessions) as client:
         yield client, testing_sessions
     app.dependency_overrides.clear()
     Base.metadata.drop_all(engine)

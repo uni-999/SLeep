@@ -38,7 +38,7 @@ SLeep — учебный проект для выпускной квалифик
   инцидентов не начинаем, пока этап не закрыт по критериям раздела 1 этого
   документа. Задачи вне границы этапа (раздел 2) откладываются.
 - **API** хранит данные в PostgreSQL: SQLAlchemy, Alembic (миграции
-  `0001`–`0007`), seed демо-данных по флагу, `/ready`, тесты на изоляцию
+  `0001`–`0008`), seed демо-данных по флагу, `/ready`, тесты на изоляцию
   организаций. Ветка `feature/postgres-persistence` влита в `main` (PR #1).
 - **Приём снимков** (шаг 1 раздела CVE) готов: контракт снимка версии 1
   (`InventorySnapshot` в `models.py`), токены устройств (`agent_tokens`,
@@ -55,10 +55,14 @@ SLeep — учебный проект для выпускной квалифик
   (`python -m sleep_api.matcher run`) раз в 15 с сопоставляет устройства с
   новым снимком и все устройства после обновления базы знаний; healthcheck по
   пульсу.
-- **Доступ к сайту** закрыт HTTP basic auth в Caddy (локально
-  `analyst` / `sleep-local`) — временно, до настоящей аутентификации.
-  Исключение — ровно `POST /api/v1/agent/snapshots`: его защищает токен
-  устройства.
+- **Вход аналитиков** готов (сделан раньше плана, `docs/cve-minimum.md`,
+  после шага 5): e-mail и пароль (argon2id), сессия в HttpOnly-cookie
+  `sleep_session`, организация и роль (`admin`/`analyst`) — из сессии.
+  Учётные записи создаёт `python -m sleep_api.admin user create`; демо-seed
+  добавляет `admin@sleep.local` и `analyst@sleep.local` с паролем
+  `sleep-local-demo`. `basic_auth` в Caddy снят. Интерфейс: страница `/login`
+  и личный кабинет `/account` (профиль, пароль и сессии; у администратора —
+  устройства с токенами агентов и пользователи организации).
 - **База знаний об уязвимостях** (`services/vulndb`) — готова: отдельный
   сервис загружает OSV (Debian, Ubuntu), EPSS и CISA KEV в схему PostgreSQL
   `vulndb` (своя история Alembic), обновляет их по расписанию и умеет отвечать,
@@ -89,20 +93,26 @@ SLeep — учебный проект для выпускной квалифик
 ```text
 agent/                 Go-агент (пусто): cmd/sleep-agent, internal/{collector,config,transport}
 apps/web/              Интерфейс аналитика: React 19, TypeScript, Vite 8, Tailwind 4, shadcn/ui
-  app/page.tsx         Экран: шапка, список устройств, устройство с вкладками
+  app/app.tsx          Корень: AuthProvider и маршруты (/login, /account[/раздел], остальное — устройства)
+  app/login.tsx        Страница входа; app/header.tsx — шапка, навигация и меню пользователя
+  app/account/         Личный кабинет: profile, security (пароль, сессии), devices и users (только admin)
+  app/page.tsx         Экран устройств: список устройств, устройство с вкладками
   app/cve-tab.tsx      Вкладка CVE: поиск, фильтры, страницы; cve-card.tsx — карточка находки
   app/devices.tsx      Список устройств, статус агентов и свежесть базы; events-tab.tsx, states.tsx
-  lib/api/             client.ts (запросы, X-Organization-ID), use-resource.ts (загрузка),
+  lib/api/             client.ts (запросы с cookie и X-SLeep-CSRF), use-resource.ts (загрузка),
                        schema.d.ts (сгенерирован из services/api/openapi.json — не править)
+  lib/auth.tsx         Кто вошёл (GET /v1/account), выход; 401 от API → страница входа
+  lib/router.ts        Минимальный роутер на History API (useLocation, navigate)
   app/globals.css      Тема и CSS-переменные
   components/ui/       Сгенерированные компоненты shadcn (стиль base-nova, @base-ui/react)
   src/main.tsx         Точка входа Vite
 services/api/          FastAPI
   src/sleep_api/
-    main.py            Маршруты и зависимости (в т.ч. приём снимков агента)
+    main.py            Маршруты и зависимости: сессия → организация и роль, кабинет, приём снимков агента
+    auth.py            Учётные записи, пароли (argon2id), вход, сессии, блокировка
     models.py          Pydantic-модели — контракт API и снимок агента версии 1
     agent.py           Токены агента, хеш содержимого снимка, чтение тела с лимитом и gzip
-    admin.py           Команда администрирования: org create, device create/token/revoke
+    admin.py           Команда администрирования: org create, user create/password/disable/enable, device create/token/revoke
     matcher.py         Сопоставление снимка с базой знаний → cve_findings; команды run, once, health
     risk.py            Приоритет находки по формуле 6.5 с причинами
     db_models.py       SQLAlchemy-модели
@@ -111,7 +121,7 @@ services/api/          FastAPI
     seed.py            Демо-данные
   openapi.json         Схема API для генерации типов фронтенда (python -m sleep_api.openapi)
   migrations/          Alembic
-  tests/               pytest; conftest.py — фикстура api, support.py — общие помощники
+  tests/               pytest; conftest.py — фикстура api, support.py — помощники и SessionClient
 services/vulndb/       Обновление базы знаний об уязвимостях (единственный сервис с выходом в интернет)
   src/sleep_vulndb/
     cli.py             Команды run, sync, status, lookup, health
@@ -125,7 +135,7 @@ services/vulndb/       Обновление базы знаний об уязв�
     db_models.py       Таблицы схемы vulndb
   migrations/          Alembic, версия в vulndb.alembic_version
   tests/               pytest; источники подменяются фейковым HTTP
-deploy/Caddyfile       Единая точка входа: / → web, /api/* → api; POST /api/v1/agent/snapshots — без basic_auth
+deploy/Caddyfile       Единая точка входа: / → web, /api/* → api (тело до 1 МиБ); POST /api/v1/agent/snapshots — до 10 МиБ
 deploy/postgres/vulndb-role.sql  Роль sleep_vulndb: владеет только схемой vulndb
 compose.yaml           gateway (Caddy), web (nginx), api, matcher (образ API), vulndb, vulndb-init (создаёт роль), postgres
 compose.dev.yaml       Только для разработки: PostgreSQL на 127.0.0.1:5432
@@ -138,13 +148,14 @@ docs/                  Документация продукта
 
 ```bash
 cp .env.example .env
-docker compose up --build -d      # http://localhost:8080 (analyst / sleep-local), API: /api/docs
+docker compose up --build -d      # http://localhost:8080, API: /api/docs
+# С SLEEP_SEED_DEMO=true: admin@sleep.local или analyst@sleep.local, пароль sleep-local-demo
 docker compose down
 ```
 
-Без `POSTGRES_PASSWORD`, `VULNDB_DB_PASSWORD`, `BASIC_AUTH_USER` и
-`BASIC_AUTH_HASH` в `.env` стек не запустится — так задумано. Хеш пароля в
-`.env` держи в одинарных кавычках: иначе Compose съест символы `$`.
+Без `POSTGRES_PASSWORD` и `VULNDB_DB_PASSWORD` в `.env` стек не запустится —
+так задумано. Локально `SLEEP_SESSION_COOKIE_SECURE=false` (Safari не хранит
+`Secure`-cookie на `http://localhost`); на сервере с HTTPS — `true`.
 
 API (из `services/api`, нужен Python 3.12+):
 
@@ -165,6 +176,9 @@ alembic upgrade head
 python -m sleep_api.seed
 alembic revision -m "описание"     # новая миграция, имя файла — см. ниже
 python -m sleep_api.admin org create --id org-acme --name "ACME"
+python -m sleep_api.admin user create --org org-acme --email anna@acme.example --name "Анна" --role admin  # печатает пароль (один раз)
+python -m sleep_api.admin user password --email anna@acme.example   # новый пароль, сессии завершаются
+python -m sleep_api.admin user disable --email anna@acme.example    # enable — обратно
 python -m sleep_api.admin device create --org org-acme --id web-01   # печатает токен агента (один раз)
 python -m sleep_api.admin device token --org org-demo --id prod-web-01  # новый токен, прежний отзывается
 python -m sleep_api.admin device revoke --org org-demo --id prod-web-01
@@ -221,11 +235,13 @@ pnpm format     # oxfmt
   `pnpm build`;
 - `stack` — после `api`, `vulndb` и `web`: собирает весь `docker compose` с
   демо-данными и `SLEEP_VULNDB_SOURCES=none` (без внешних источников), ждёт
-  `healthy` и проверяет через шлюз, что без логина отвечает `401`, а с логином
-  открываются интерфейс, `/api/health`, `/api/ready` и устройства; что
-  `POST /api/v1/agent/snapshots` без токена получает `401` от API (не от
-  `basic_auth`), соседние пути закрыты, а с токеном из `sleep_api.admin`
-  снимок принимается (`202`, повтор — `200`, gzip); что сервис `matcher`
+  `healthy` и проверяет через шлюз, что интерфейс, `/api/health` и `/api/ready`
+  открыты, а API аналитика без сессии (и с одним `X-Organization-ID`) отвечает
+  `401`; входит под демо-администратором (без CSRF-заголовка — `403`, неверный
+  пароль — `401`), читает кабинет, устройства и пользователей; что
+  `POST /api/v1/agent/snapshots` без токена получает `401` с `Bearer`, cookie
+  сессии там не принимается, а с токеном, выпущенным через API, снимок
+  принимается (`202`, повтор — `200`, gzip); что выход завершает сессию; что сервис `matcher`
   здоров и сам сопоставляет этот снимок, а `matcher once` в контейнере API на
   пустой базе знаний даёт `knowledge_base_not_ready`; затем
   проверяет `sleep-vulndb status` и `health` внутри контейнера и что роль
@@ -259,13 +275,16 @@ workflow `Test` используется в `publish.yml` — переимено
    Каждый запрос к данным фильтруется по организации. Связи между таблицами
    задаются составными внешними ключами `(organization_id, …)`, чтобы БД сама
    запрещала ссылки между организациями. Чужой объект в API — `404`, а не `403`.
-2. **`X-Organization-ID` — временная граница.** Это не аутентификация. Не строй
-   на этом заголовке логику прав; в будущем организация и роль будут браться из
-   проверенного токена. Пока её нет, весь сайт (включая `/api`) должен оставаться
-   за `basic_auth` в `deploy/Caddyfile` — не убирай и не ослабляй его.
-   Единственное исключение — эндпоинты агента, перечисленные в `Caddyfile`
-   поимённо (сейчас только `POST /api/v1/agent/snapshots`), без шаблонов вида
-   `/api/v1/agent/*`.
+2. **Организация и роль — только из сессии.** Каждый маршрут аналитика
+   зависит от `OrganizationId`/`CurrentPrincipal` (`main.py`), которые
+   проверяют cookie `sleep_session`; заголовок `X-Organization-ID` не читается
+   нигде. Без сессии отвечают только `/health`, `/ready`,
+   `POST /v1/auth/login`, `POST /v1/auth/logout`, `/docs` и `/openapi.json`;
+   эндпоинт агента защищает токен устройства (инвариант 11). Действия администратора (устройства, токены
+   агентов, пользователи) — через `AdminPrincipal`. Изменяющие запросы
+   требуют `X-SLeep-CSRF: 1`. Новый маршрут без этих зависимостей — ошибка.
+   Эндпоинты агента перечисляются в `Caddyfile` поимённо (сейчас только
+   `POST /api/v1/agent/snapshots`), без шаблонов вида `/api/v1/agent/*`.
 3. **Никакого удалённого управления хостами.** Платформа отправляет агенту
    только декларативные задания из разрешённого списка (сейчас `probe = "safe"`),
    никогда — произвольные команды.
@@ -304,7 +323,17 @@ workflow `Test` используется в `publish.yml` — переимено
     берутся только из токена; эндпоинты агента не читают `X-Organization-ID`.
     В БД хранится SHA-256 токена, сам токен показывается один раз. У
     устройства не больше одного активного токена. Токен проверяется до чтения
-    тела запроса.
+    тела запроса. Cookie сессии аналитика эндпоинты агента не принимают.
+12. **Сессии аналитиков.** В БД — только SHA-256 токена сессии; cookie
+    `HttpOnly`, `SameSite=Strict`, `Secure` (кроме локального http). Пароли —
+    argon2id, не короче 12 символов. Неверный пароль, неизвестный e-mail и
+    заблокированная учётка дают при входе одинаковый ответ (`401`); `429` —
+    только лимит неудачных попыток с одного адреса (`auth.login_throttle`, в
+    памяти процесса API). Неверный текущий пароль при его смене считается в
+    ту же блокировку. Завершённые сессии удаляются через 30 дней. Смена пароля завершает остальные сессии,
+    отключение учётной записи — все. Администратор не может понизить или
+    отключить себя. Учётные записи создаются только командой
+    `sleep_api.admin` (саморегистрации нет).
 
 ## Соглашения по коду
 
@@ -339,6 +368,10 @@ workflow `Test` используется в `publish.yml` — переимено
 - Тест API поднимает SQLite в памяти с `PRAGMA foreign_keys=ON`, seed и одной
   тестовой находкой (фикстура `api` в `tests/conftest.py`; база —
   `support.memory_engine()`).
+- Клиент тестов — `support.SessionClient`: заголовок `X-Organization-ID` в
+  запросе теста он заменяет cookie настоящей сессии тестового аналитика этой
+  организации (и CSRF-заголовком). Сам API этот заголовок игнорирует —
+  проверки входа и прав пишутся с явной cookie, как в `test_auth.py`.
 - Тесты `vulndb` не ходят в интернет: фикстура `feeds` (`tests/conftest.py`)
   отдаёт фейковые ответы OSV, EPSS и KEV через `httpx.MockTransport`. На SQLite
   схема `vulndb` снимается через `schema_translate_map`.
@@ -357,7 +390,9 @@ workflow `Test` используется в `publish.yml` — переимено
   (`components/ui`, `hooks`, `lib/api/schema.d.ts`) исключён в
   `.oxlintrc.json`.
 - Типы данных API не пишутся руками: они берутся из `lib/api/schema.d.ts`
-  через `lib/api/client.ts`. Изменил контракт API — обнови
+  через `lib/api/client.ts`. Все запросы идут через `request()` в
+  `client.ts`: он шлёт cookie и `X-SLeep-CSRF`, а на `401` сообщает
+  `lib/auth.tsx`, и интерфейс уходит на `/login`. Изменил контракт API — обнови
   `services/api/openapi.json`, затем `pnpm gen:api`.
 - Данные загружаются хуком `useResource` (`lib/api/use-resource.ts`):
   загрузка, ошибка, обновление. Если сопоставление не прошло
@@ -402,6 +437,7 @@ workflow `Test` используется в `publish.yml` — переимено
 3. ✅ Процесс `matcher`: пересчёт при новом снимке и после обновления базы.
 4. ✅ Приоритет находки и риск устройства.
 5. ✅ API для интерфейса и подключение `apps/web` к API.
+   ✅ Вне плана: вход аналитиков и личный кабинет.
 6. Go-агент (можно вести параллельно с 2–5 после шага 1).
 7. Сквозной тест в CI и демонстрация на ВМ.
 

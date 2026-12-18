@@ -1,6 +1,10 @@
 """Helpers shared by the API tests."""
 
+from collections.abc import Callable
 from datetime import UTC, datetime
+from typing import Any
+
+from fastapi.testclient import TestClient
 
 from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.orm import Session
@@ -9,7 +13,8 @@ from sqlalchemy.pool import StaticPool
 from sleep_api.database import Base
 from sleep_vulndb.database import Base as KnowledgeBase
 from sleep_vulndb.db_models import AdvisoryRecord, AffectedPackageRecord, FeedStateRecord, SyncRunRecord
-from sleep_api.db_models import CveFindingRecord, DeviceRecord
+from sleep_api import auth
+from sleep_api.db_models import CveFindingRecord, DeviceRecord, OrganizationRecord, UserRecord
 
 
 def memory_engine() -> Engine:
@@ -141,3 +146,55 @@ def mark_synced(
                 records_deleted=0,
             )
         )
+
+
+# Signed-in requests -------------------------------------------------------------
+
+CSRF = {"X-SLeep-CSRF": "1"}
+
+
+def sign_in_as(sessions: Callable[[], Session], organization_id: str, role: str = "analyst") -> str:
+    """A session token of a test user of the organization (created if needed)."""
+    with sessions() as session:
+        if session.get(OrganizationRecord, organization_id) is None:
+            session.add(OrganizationRecord(id=organization_id, name=organization_id))
+            session.commit()
+        email = f"{role}@{organization_id}.test"
+        user = auth.find_user(session, email)
+        if user is None:
+            user = UserRecord(
+                public_id=auth.new_user_public_id(),
+                organization_id=organization_id,
+                email=email,
+                display_name=f"{role} {organization_id}",
+                role=role,
+            )
+            session.add(user)
+            session.commit()
+        return auth.start_session(session, user)
+
+
+class SessionClient(TestClient):
+    """A test client that signs in per organization.
+
+    The analyst API takes the organization from the session cookie. Tests
+    written before sign-in existed name the organization with the old
+    X-Organization-ID header; this client turns that header into the session
+    cookie of a test analyst of that organization (and the CSRF header), so
+    every such request still goes through real session authentication. The
+    API itself ignores X-Organization-ID (test_auth.py).
+    """
+
+    def __init__(self, app: Any, sessions: Callable[[], Session], **kwargs: Any) -> None:
+        super().__init__(app, **kwargs)
+        self.sessions = sessions
+        self._tokens: dict[str, str] = {}
+
+    def request(self, method: str, url: Any, **kwargs: Any) -> Any:  # type: ignore[override]
+        headers = dict(kwargs.pop("headers", None) or {})
+        organization_id = headers.pop("X-Organization-ID", None)
+        if organization_id is not None:
+            if organization_id not in self._tokens:
+                self._tokens[organization_id] = sign_in_as(self.sessions, organization_id)
+            headers = {**headers, **CSRF, "Cookie": f"{auth.SESSION_COOKIE}={self._tokens[organization_id]}"}
+        return super().request(method, url, headers=headers, **kwargs)

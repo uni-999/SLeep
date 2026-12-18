@@ -69,6 +69,8 @@ class Device(BaseModel):
     match_status: MatchStatus = MatchStatus.NO_INVENTORY
     match_detail: str | None = None
     matched_at: datetime | None = None
+    # When the device's active agent token was issued; None without one.
+    agent_token_created_at: datetime | None = None
 
 
 class Evidence(BaseModel):
@@ -250,3 +252,88 @@ class SnapshotOutcome(StrEnum):
 
 class SnapshotReceipt(BaseModel):
     snapshot: SnapshotOutcome
+
+
+# Analyst accounts and sessions (CLAUDE.md, invariant 2).
+
+
+class UserRole(StrEnum):
+    """admin also manages the organization's devices, tokens and accounts."""
+
+    ADMIN = "admin"
+    ANALYST = "analyst"
+
+
+class LoginRequest(BaseModel):
+    email: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=320)]
+    password: Annotated[str, StringConstraints(min_length=1, max_length=256)]
+
+
+class Organization(BaseModel):
+    id: str
+    name: str
+
+
+class Account(BaseModel):
+    """The signed-in user."""
+
+    id: str
+    email: str
+    display_name: str
+    role: UserRole
+    organization: Organization
+    created_at: datetime
+    last_login_at: datetime | None
+
+
+class AccountUpdate(BaseModel):
+    display_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
+
+
+class PasswordChange(BaseModel):
+    current_password: Annotated[str, StringConstraints(min_length=1, max_length=256)]
+    new_password: Annotated[str, StringConstraints(min_length=1, max_length=256)]
+
+
+class SessionInfo(BaseModel):
+    id: str
+    current: bool
+    user_agent: str
+    ip_address: str
+    created_at: datetime
+    last_seen_at: datetime
+    expires_at: datetime
+
+
+class OrganizationUser(BaseModel):
+    id: str
+    email: str
+    display_name: str
+    role: UserRole
+    active: bool
+    # Locked after too many failed sign-ins; unlocks by itself.
+    locked_until: datetime | None
+    has_password: bool
+    created_at: datetime
+    last_login_at: datetime | None
+
+
+class UserUpdate(BaseModel):
+    role: UserRole | None = None
+    active: bool | None = None
+
+
+DeviceId = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9._-]{0,62}$")]
+
+
+class DeviceCreate(BaseModel):
+    id: DeviceId
+    name: Annotated[str, StringConstraints(strip_whitespace=True, max_length=255)] | None = None
+    role: Annotated[str, StringConstraints(strip_whitespace=True, max_length=255)] = ""
+
+
+class AgentTokenIssued(BaseModel):
+    """A new agent token. It is shown only once: the API keeps its SHA-256."""
+
+    device_id: str
+    token: str

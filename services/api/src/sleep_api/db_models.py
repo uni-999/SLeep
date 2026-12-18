@@ -46,16 +46,76 @@ class OrganizationRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
 
 
+# Kept in step with models.UserRole.
+USER_ROLES = ("admin", "analyst")
+
+
 class UserRecord(Base):
+    """An analyst account. Accounts are created by the admin CLI.
+
+    The e-mail is stored in lower case and is unique across organizations:
+    it is the login, and the organization comes from the account. A user
+    without a password hash cannot sign in until one is set.
+    """
+
     __tablename__ = "users"
-    __table_args__ = (UniqueConstraint("organization_id", "email"),)
+    __table_args__ = (
+        UniqueConstraint("organization_id", "email"),
+        UniqueConstraint("organization_id", "id", name="uq_users_organization_id_id"),
+        CheckConstraint(_in("role", USER_ROLES), name="ck_users_role"),
+        CheckConstraint("failed_logins >= 0", name="ck_users_failed_logins"),
+        Index("uq_users_email", "email", unique=True),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    # External id shown by the API (invariant 8), e.g. "usr-3f9c2a71b0".
+    public_id: Mapped[str] = mapped_column(String(32), unique=True)
     organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
     email: Mapped[str] = mapped_column(String(320))
     display_name: Mapped[str] = mapped_column(String(255))
     role: Mapped[str] = mapped_column(String(32))
+    # argon2id hash; NULL means the account cannot sign in yet.
+    password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Consecutive failed sign-ins and the lock they caused (auth.MAX_FAILED_LOGINS).
+    failed_logins: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+
+
+class UserSessionRecord(Base):
+    """A signed-in browser session of an analyst.
+
+    The browser holds the session token in an HttpOnly cookie; only its
+    SHA-256 is stored (the token carries 256 random bits, like agent tokens).
+    The organization and the role come from the session's user, never from a
+    request header. Sessions expire after inactivity and after a maximum age,
+    and are revoked on sign-out, password change, or account deactivation.
+    """
+
+    __tablename__ = "user_sessions"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "user_id"],
+            ["users.organization_id", "users.id"],
+            ondelete="CASCADE",
+        ),
+        CheckConstraint("length(token_hash) = 64", name="ck_user_sessions_token_hash"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    # External id shown in the account page, e.g. "ses-0c8f2b9e41d7".
+    public_id: Mapped[str] = mapped_column(String(32), unique=True)
+    organization_id: Mapped[str] = mapped_column(String(64), index=True)
+    user_id: Mapped[str] = mapped_column(String(36), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    user_agent: Mapped[str] = mapped_column(String(255), default="")
+    ip_address: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class DeviceRecord(Base):

@@ -1,9 +1,11 @@
 from datetime import UTC, datetime, timedelta
+from functools import cache
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .agent import snapshot_content_hash
+from .auth import hash_password, new_user_public_id
 from .database import SessionLocal
 from .db_models import (
     DeviceRecord,
@@ -16,6 +18,11 @@ from .models import InventorySnapshot
 
 
 DEMO_ORGANIZATION_ID = "org-demo"
+# Demo accounts for local runs only (SLEEP_SEED_DEMO=true): the password is
+# public, so a real installation never seeds them.
+DEMO_ADMIN_EMAIL = "admin@sleep.local"
+DEMO_ANALYST_EMAIL = "analyst@sleep.local"
+DEMO_PASSWORD = "sleep-local-demo"
 
 
 def demo_snapshot(collected_at: datetime) -> InventorySnapshot:
@@ -56,17 +63,33 @@ def demo_snapshot(collected_at: datetime) -> InventorySnapshot:
     )
 
 
+@cache
+def demo_password_hash() -> str:
+    """Hashed once per process: argon2 is slow on purpose, and tests seed often."""
+    return hash_password(DEMO_PASSWORD)
+
+
 def seed_demo(session: Session) -> bool:
     if session.scalar(select(OrganizationRecord.id).where(OrganizationRecord.id == DEMO_ORGANIZATION_ID)):
         return False
 
     now = datetime.now(UTC)
     organization = OrganizationRecord(id=DEMO_ORGANIZATION_ID, name="Demo organization")
-    user = UserRecord(
+    admin = UserRecord(
+        public_id=new_user_public_id(),
         organization_id=DEMO_ORGANIZATION_ID,
-        email="soc@example.local",
-        display_name="SOC Analyst",
-        role="soc_analyst",
+        email=DEMO_ADMIN_EMAIL,
+        display_name="Администратор SOC",
+        role="admin",
+        password_hash=demo_password_hash(),
+    )
+    analyst = UserRecord(
+        public_id=new_user_public_id(),
+        organization_id=DEMO_ORGANIZATION_ID,
+        email=DEMO_ANALYST_EMAIL,
+        display_name="Аналитик SOC",
+        role="analyst",
+        password_hash=demo_password_hash(),
     )
     web_device = DeviceRecord(
         organization_id=DEMO_ORGANIZATION_ID,
@@ -88,7 +111,7 @@ def seed_demo(session: Session) -> bool:
     )
     session.add(organization)
     session.flush()
-    session.add_all([user, web_device, database_device])
+    session.add_all([admin, analyst, web_device, database_device])
     session.flush()
 
     snapshot = demo_snapshot(collected_at=now - timedelta(minutes=24))

@@ -159,8 +159,8 @@ jobs:
         run: |
           set -eu
           base=http://localhost:8080
-          auth=analyst:sleep-local
-          org='X-Organization-ID: org-demo'
+          csrf='X-SLeep-CSRF: 1'
+          jar=cookies.txt
 
           check_status() {
             expected=$1
@@ -173,15 +173,31 @@ jobs:
             echo "ok: HTTP $actual for: $*"
           }
 
-          check_status 401 "$base/"
-          check_status 401 -H "$org" "$base/api/v1/devices"
-          check_status 200 -u "$auth" "$base/"
+          # The web app is public (it shows the sign-in page); the analyst
+          # API needs a session, and X-Organization-ID is no credential.
+          curl -fsS "$base/" | grep -q '<div id="root">'
+          curl -fsS "$base/login" | grep -q '<div id="root">'
+          curl -fsS "$base/api/health" | grep -q '"ok"'
+          curl -fsS "$base/api/ready" | grep -q '"ready"'
+          check_status 401 "$base/api/v1/devices"
+          check_status 401 -H 'X-Organization-ID: org-demo' "$base/api/v1/devices"
+          check_status 401 "$base/api/v1/knowledge-base/status"
 
-          curl -fsS -u "$auth" "$base/" | grep -q '<div id="root">'
-          curl -fsS -u "$auth" "$base/api/health" | grep -q '"ok"'
-          curl -fsS -u "$auth" "$base/api/ready" | grep -q '"ready"'
-          curl -fsS -u "$auth" "$base/api/v1/knowledge-base/status" | grep -q '"osv-ubuntu"'
-          curl -fsS -u "$auth" -H "$org" "$base/api/v1/devices" | grep -q 'prod-web-01'
+          # Sign in with the demo administrator (SLEEP_SEED_DEMO=true).
+          login='{"email": "admin@sleep.local", "password": "sleep-local-demo"}'
+          check_status 403 -X POST -H 'Content-Type: application/json' -d "$login" "$base/api/v1/auth/login"
+          check_status 401 -X POST -H "$csrf" -H 'Content-Type: application/json' \
+            -d '{"email": "admin@sleep.local", "password": "wrong-password"}' "$base/api/v1/auth/login"
+          curl -fsS -c "$jar" -X POST -H "$csrf" -H 'Content-Type: application/json' -d "$login" \
+            "$base/api/v1/auth/login" | grep -q '"role":"admin"'
+          grep -q 'sleep_session' "$jar"
+
+          curl -fsS -b "$jar" "$base/api/v1/account" | grep -q '"org-demo"'
+          curl -fsS -b "$jar" "$base/api/v1/knowledge-base/status" | grep -q '"osv-ubuntu"'
+          curl -fsS -b "$jar" "$base/api/v1/devices" | grep -q 'prod-web-01'
+          curl -fsS -b "$jar" "$base/api/v1/users" | grep -q 'analyst@sleep.local'
+          # Changes need the CSRF header even with a session.
+          check_status 403 -b "$jar" -X POST "$base/api/v1/devices/prod-web-01/token"
 
           # Agent ingestion (docs/cve-minimum.md, 6.2). The body and the token
           # go through files, so neither ends up in the log.
@@ -197,24 +213,33 @@ jobs:
                          "arch": "amd64"}]}
           JSON
 
-          # The agent path skips basic_auth: the API itself answers 401 with a
-          # Bearer challenge, not Caddy with a Basic one.
+          # Without a device token the API answers 401 with a Bearer challenge.
           curl -s -o /dev/null -D - -X POST -H "$json" -d @snapshot.json "$agent" \
             | grep -qi '^www-authenticate: bearer'
-          # Only POST to that exact path is open; everything around it stays closed.
-          check_status 401 "$agent"
-          check_status 401 -X POST -H "$json" -d @snapshot.json "$base/api/v1/agent/other"
-          check_status 401 --path-as-is -H "$org" "$base/api/v1/agent/snapshots/../../v1/devices"
-          curl -s -o /dev/null -D - "$base/api/v1/agent/other" | grep -qi '^www-authenticate: basic'
+          # A session cookie is not an agent credential.
+          check_status 401 -b "$jar" -H "$csrf" -X POST -H "$json" -d @snapshot.json "$agent"
+          check_status 405 "$agent"
 
-          token=$(docker compose exec -T api python -m sleep_api.admin device token --org org-demo --id prod-web-01)
+          # An administrator issues the token from the account page (the
+          # admin CLI does the same; its token goes through a file so it
+          # never ends up in the log).
+          curl -fsS -b "$jar" -H "$csrf" -X POST "$base/api/v1/devices/prod-web-01/token" \
+            | python3 -c 'import json, sys; print(json.load(sys.stdin)["token"])' > agent-token.txt
+          token=$(cat agent-token.txt)
           printf 'Authorization: Bearer %s\n' "$token" > agent-auth.txt
           check_status 202 -X POST -H @agent-auth.txt -H "$json" -d @snapshot.json "$agent"
           check_status 200 -X POST -H @agent-auth.txt -H "$json" -d @snapshot.json "$agent"
           gzip -c snapshot.json | curl -fsS -X POST -H @agent-auth.txt -H "$json" \
             -H 'Content-Encoding: gzip' --data-binary @- "$agent" | grep -q '"unchanged"'
-          curl -fsS -u "$auth" -H "$org" "$base/api/v1/devices/prod-web-01" | grep -q 'Ubuntu 22.04 smoke'
-          rm -f agent-auth.txt snapshot.json
+          curl -fsS -b "$jar" "$base/api/v1/devices/prod-web-01" | grep -q 'Ubuntu 22.04 smoke'
+          rm -f agent-auth.txt agent-token.txt snapshot.json
+
+          # The admin CLI still issues tokens, and signing out ends the session.
+          docker compose exec -T api python -m sleep_api.admin device token --org org-demo --id prod-web-01 \
+            | grep -q '^slp_'
+          check_status 204 -b "$jar" -H "$csrf" -X POST "$base/api/v1/auth/logout"
+          check_status 401 -b "$jar" "$base/api/v1/account"
+          rm -f "$jar"
 
           # The matcher service picks up the new snapshot by itself, before
           # any manual run (docs/cve-minimum.md, criterion 2: within a minute).

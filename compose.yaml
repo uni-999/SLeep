@@ -6,8 +6,6 @@ services:
     restart: unless-stopped
     environment:
       APP_HOST: ${APP_HOST:-http://localhost}
-      BASIC_AUTH_USER: ${BASIC_AUTH_USER:?Set BASIC_AUTH_USER in .env}
-      BASIC_AUTH_HASH: ${BASIC_AUTH_HASH:?Set BASIC_AUTH_HASH in .env (see docs/self-hosting.md)}
     ports:
       - "${HTTP_PORT:-8080}:80"
       - "${HTTPS_PORT:-8443}:443"
@@ -55,6 +53,10 @@ services:
       SLEEP_DB_USER: ${POSTGRES_USER:-sleep}
       SLEEP_DB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       SLEEP_SEED_DEMO: ${SLEEP_SEED_DEMO:-false}
+      # The session cookie is Secure unless the site runs over plain http.
+      SLEEP_SESSION_COOKIE_SECURE: ${SLEEP_SESSION_COOKIE_SECURE:-true}
+      # Failed sign-ins per client address in 15 minutes before it is refused.
+      SLEEP_LOGIN_MAX_FAILURES_PER_ADDRESS: ${SLEEP_LOGIN_MAX_FAILURES_PER_ADDRESS:-20}
     expose:
       - "8000"
     networks:

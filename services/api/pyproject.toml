@@ -9,6 +9,7 @@ description = "SLeep security posture API"
 requires-python = ">=3.12"
 dependencies = [
   "alembic>=1.16,<2",
+  "argon2-cffi>=23.1,<26",
   "fastapi>=0.116,<1",
   "pydantic>=2.11,<3",
   "psycopg[binary]>=3.2,<4",
